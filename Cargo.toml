@@ -14,7 +14,7 @@ readme = "README.md"
 documentation = "https://docs.rs/iotgt"
 # The VM runner copies under testing/ are GPL-2.0 and not part of the
 # library; they stay in the repository only.
-exclude = ["testing/"]
+exclude = ["testing/", ".github/"]
 
 # docs.rs has no rdma-core / libclang: document the pure-Rust surface.
 [package.metadata.docs.rs]

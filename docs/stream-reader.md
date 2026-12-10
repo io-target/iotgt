@@ -1,6 +1,6 @@
 # StreamReader: the recv byte source for stream transports
 
-`StreamReader` (`iotgt/src/stream/reader.rs`) is the byte
+`StreamReader` (`src/stream/reader.rs`) is the byte
 plumbing of a stream transport's recv path. It holds the socket fd,
 issues the recv ops, and hands the transport a window of received
 bytes. For large payloads it can receive straight into caller memory.
@@ -8,8 +8,9 @@ bytes. For large payloads it can receive straight into caller memory.
 It knows no protocol and no slots. It deals only in byte windows and
 caller-supplied iovecs. Framing, header decode, digests, payload
 reassembly, and dispatch stay in the transport. `iotgt-nvme`'s TCP
-transport is the only user today (its wiring is in that package's
-`docs/nvme-tcp.md`). The send side is [`StreamSender`](stream-sender.md).
+transport is the only user today (its wiring is in that repository's
+[`docs/nvme-tcp.md`](https://github.com/io-target/iotgt-nvme/blob/main/docs/nvme-tcp.md)).
+The send side is [`StreamSender`](stream-sender.md).
 
 ---
 
@@ -141,7 +142,7 @@ The reader keeps no op across calls, so it has no `Drop` tripwire
 
 ## 4. Ring mode
 
-### 4.1 The ring (`iotgt/src/uring/bufring.rs`)
+### 4.1 The ring (`src/uring/bufring.rs`)
 
 `BufRing::for_connection(ring_bytes)` builds a provided-buffer ring for
 **one** connection. A shared ring is unsafe: a recv CQE gives only
@@ -202,7 +203,8 @@ start, the transport calls `ring.borrow(bid)` and gives the slot
 `SlotData::ring(..)` pointing into the ring: no copy, only the digest
 (if any). Otherwise it copies from the window into the slot's leased
 buffer. Which payloads qualify is the transport's rule (`iotgt-nvme`:
-`try_retain_payload`, in that package's `docs/nvme-tcp.md`).
+`try_retain_payload`, in that repository's
+[`docs/nvme-tcp.md`](https://github.com/io-target/iotgt-nvme/blob/main/docs/nvme-tcp.md)).
 
 The borrow is released when the slot's data drops at `release_tag`
 (through the `RingProvider` handle, so `iotgt::engine` does not depend

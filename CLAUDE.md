@@ -1,34 +1,50 @@
-# CLAUDE.md — iotgt (the library)
+# CLAUDE.md
 
-Guidance for Claude Code when working in `iotgt/`. Workspace-wide notes
-(lints, early-stage policy) are in the root `CLAUDE.md`.
+This file provides guidance to Claude Code (claude.ai/code) when working
+with code in this repository.
 
 ## Project
 
-`iotgt` is the protocol-neutral storage-target library: one crate, nine
-modules. `docs/architecture.md` is the authoritative as-built spec for
-this side — thread model, reactor, command-slot lifecycle, transport
-contract, module map. Keep it updated when behavior changes.
-`iotgt-nvme` (sibling package) is the frontend built on it; its spec
-covers the NVMe side.
+`iotgt` is a protocol-neutral storage-target engine on io_uring, in Rust
+(edition 2024, MSRV 1.88, Linux ≥ 6.11): one library crate, nine
+modules. `docs/architecture.md` is the authoritative as-built spec —
+thread model, reactor, command-slot lifecycle, transport contract,
+module map. Keep it updated when behavior changes. `docs/roadmap.md`
+lists what comes next.
+
+`iotgt-nvme` (https://github.com/io-target/iotgt-nvme) is the NVMe/TCP
+and NVMe/RDMA frontend built on it, in its own repository with its own
+spec; it depends on this crate by git tag.
+
+The project is still early-stage, with a public GitHub repo:
+refactoring and public-API changes are fine when they improve the design
+— no deprecation shims or backward-compatibility layers needed.
 
 ## Commands
 
-Run from the workspace root.
+Run from the repository root.
 
 ```sh
-cargo test -p iotgt                          # unit + integration tests
-cargo test -p iotgt --test uring_echo        # one integration test file
-cargo test -p iotgt --test layering          # the module DAG
-cargo test -p iotgt --test blk_frontend      # the test-only blk frontend end to end
-cargo check -p iotgt --no-default-features   # also: --features control|harness|rdma|test-helpers, --all-features
-cargo test -p iotgt --no-default-features --features control,harness   # no rdma-core needed
-cargo doc -p iotgt --no-default-features --features control,harness --no-deps
-cargo publish --dry-run -p iotgt             # never without --dry-run
+cargo test                                   # unit + integration tests
+cargo test --test uring_echo                 # one integration test file
+cargo test --test layering                   # the module DAG
+cargo test --test blk_frontend               # the test-only blk frontend end to end
+cargo check --no-default-features            # also: --features control|harness|rdma|test-helpers, --all-features
+cargo test --no-default-features --features control,harness   # no rdma-core needed
+cargo clippy --all-targets
+cargo fmt
+cargo doc --no-default-features --features control,harness --no-deps
+cargo publish --dry-run                      # never without --dry-run
 ```
 
 Every feature combination must build without warnings (an import only
-one feature uses is gated with it); CI checks each one.
+one feature uses is gated with it); CI (`.github/workflows/ci.yml`)
+checks each one.
+
+Lints are set in `Cargo.toml`'s `[lints]`: `unsafe_op_in_unsafe_fn` is
+deny; `missing_docs`, `undocumented_unsafe_blocks`, and
+`clippy::cast_possible_truncation` are warn — new public items need doc
+comments, new `unsafe` blocks need `// SAFETY:` comments.
 
 ## Module map
 

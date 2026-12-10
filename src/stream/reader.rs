@@ -1,6 +1,6 @@
 //! Protocol-neutral buffered byte-source for stream transports.
 //!
-//! A stream transport (NVMe/TCP today, NBD next) frames inbound bytes by
+//! A stream transport (NVMe/TCP today) frames inbound bytes by
 //! reading a header, then a payload of the length that header announces.
 //! The framing and decoding are protocol-specific and stay in the
 //! transport; the *byte plumbing* underneath is not. [`StreamReader`]

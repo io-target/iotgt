@@ -1,14 +1,15 @@
 # StreamSender: the gather-send harness for stream transports
 
-`StreamSender` (`iotgt/src/stream/mod.rs`) is the send path of
+`StreamSender` (`src/stream/mod.rs`) is the send path of
 a stream transport. It takes completed work from a queue, packs many
 items into one vectored send, and ships it. In zero-copy (ZC) mode it
 also holds back slot reuse until the kernel drops its page references.
 
 It knows no protocol. The transport gives it one closure that stages
 one work item. `iotgt-nvme`'s TCP transport is the only user today (its
-wiring is in that package's `docs/nvme-tcp.md`); NBD is planned. The
-recv side is [`StreamReader`](stream-reader.md).
+wiring is in that repository's
+[`docs/nvme-tcp.md`](https://github.com/io-target/iotgt-nvme/blob/main/docs/nvme-tcp.md));
+other stream protocols (iSCSI, NBD) would use it the same way. The recv side is [`StreamReader`](stream-reader.md).
 
 ---
 
@@ -87,7 +88,7 @@ The send loop pulls it. That is the only coupling.
 The sender owns its batches. It only borrows the slots and the work
 list.
 
-### 3.1 `GatherBatch` (`iotgt/src/uring/sendbatch.rs`)
+### 3.1 `GatherBatch` (`src/uring/sendbatch.rs`)
 
 Pure byte/pointer plumbing: a header arena, an iovec list, and a
 short-send cursor. No tags, no async.
@@ -118,7 +119,7 @@ short-send cursor. No tags, no async.
 Because `push_raw` merges contiguous chunks, a batch of only headers
 (for example many data solicitations) becomes a single iovec.
 
-### 3.2 Send ops (`iotgt/src/uring/ops.rs`)
+### 3.2 Send ops (`src/uring/ops.rs`)
 
 | Function | Opcode | Returns | CQEs |
 |---|---|---|---|
@@ -415,7 +416,7 @@ work arriving.**
 
 ## 8. Teardown
 
-Driven by `Queue::shutdown` (`iotgt/src/queue/teardown.rs`),
+Driven by `Queue::shutdown` (`src/queue/teardown.rs`),
 which the transport's `run_queue` calls with the socket and the
 permit:
 

@@ -1,6 +1,6 @@
 //! Protocol-neutral ZC-aware gather-send harness for stream transports.
 //!
-//! A stream transport (NVMe/TCP today, NBD next) drains an ordered
+//! A stream transport (NVMe/TCP today) drains an ordered
 //! [`SendList<W>`] of completed work, packs each item's headers into a
 //! per-batch arena and references its payload in place from the slot
 //! buffers, and ships the whole batch as one vectored `sendmsg` — or

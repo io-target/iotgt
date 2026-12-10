@@ -4,4 +4,5 @@
 and `common/vt.sh` (the in-guest helper library) are copies of the
 project-independent VM runner; the library has no VM tests yet, so nothing
 here calls them. The real suites, and the runner's documentation, live in
-the `iotgt-nvme` package's `testing/` directory.
+the `testing/` directory of the `iotgt-nvme` repository
+([`testing/README.md`](https://github.com/io-target/iotgt-nvme/blob/main/testing/README.md)).
