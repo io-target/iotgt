@@ -203,9 +203,7 @@ impl Reactor {
         CURRENT.with(|current| {
             let mut current = current.borrow_mut();
             if current.is_some() {
-                return Err(io::Error::other(
-                    "thread already has a iotgt-uring reactor",
-                ));
+                return Err(io::Error::other("thread already has a iotgt-uring reactor"));
             }
             let ring = IoUring::builder()
                 .setup_single_issuer()

@@ -21,16 +21,16 @@ fn write_fsync_read_roundtrip() {
     rt.block_on(async move {
         let data: Box<[u8]> = b"hello iotgt".to_vec().into_boxed_slice();
         let (res, _) = ops::write_at(fd, data, 0).unwrap().await;
-        assert_eq!(res.unwrap(), 12);
+        assert_eq!(res.unwrap(), 11);
 
         ops::fsync(ops::BackendFd::Raw(fd), false)
             .unwrap()
             .await
             .unwrap();
 
-        let buf = vec![0u8; 12].into_boxed_slice();
+        let buf = vec![0u8; 11].into_boxed_slice();
         let (res, buf) = ops::read_at(fd, buf, 0).unwrap().await;
-        assert_eq!(res.unwrap(), 12);
+        assert_eq!(res.unwrap(), 11);
         assert_eq!(&buf[..], b"hello iotgt");
     });
 }

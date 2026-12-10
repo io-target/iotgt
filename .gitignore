@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+perf.data*
+flamegraph*.svg
+*.swp
+*~
+# The copied VM runner keeps its data beside itself if it is ever run.
+/testing/common/data/
