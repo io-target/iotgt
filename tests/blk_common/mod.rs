@@ -1,4 +1,4 @@
-//! "blk": a test-only block frontend on the protocol-neutral `ioutgt`
+//! "blk": a test-only block frontend on the protocol-neutral `iotgt`
 //! library, with no NVMe code, plus a blocking client.
 //!
 //! The frontend is the minimal worked example of a `Transport`: the
@@ -30,17 +30,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ioutgt::backend::{AnyBackend, MemoryBackend};
-use ioutgt::control::server::{CtlOps, Response};
-use ioutgt::engine::permit::{ConnPermit, record_leaked_connection};
-use ioutgt::engine::pool::MAX_TRANSFER_BYTES;
-use ioutgt::engine::queue::{QueueCore, stat_add};
-use ioutgt::engine::slotq::{SendList, SlotState, Violation};
-use ioutgt::engine::{Backend, BackendError, MAX_QUEUE_ENTRIES};
-use ioutgt::harness::{ConnHandles, CtrlLink, OnCtx, Route, TargetConfig, Transport};
-use ioutgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown};
-use ioutgt::stream::StreamReader;
-use ioutgt::uring::ops;
+use iotgt::backend::{AnyBackend, MemoryBackend};
+use iotgt::control::server::{CtlOps, Response};
+use iotgt::engine::permit::{ConnPermit, record_leaked_connection};
+use iotgt::engine::pool::MAX_TRANSFER_BYTES;
+use iotgt::engine::queue::{QueueCore, stat_add};
+use iotgt::engine::slotq::{SendList, SlotState, Violation};
+use iotgt::engine::{Backend, BackendError, MAX_QUEUE_ENTRIES};
+use iotgt::harness::{ConnHandles, CtrlLink, OnCtx, Route, TargetConfig, Transport};
+use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown};
+use iotgt::stream::StreamReader;
+use iotgt::uring::ops;
 
 // ---- wire protocol ----------------------------------------------------------
 
@@ -196,7 +196,7 @@ impl Transport for BlkTransport {
         raw.set_nodelay(true)?;
         let owner = u32::from(raw.peer_addr()?.port());
         // Queue threads run no Tokio IO driver: hand the socket over as a
-        // plain fd, which the queue thread drives through `ioutgt::uring`.
+        // plain fd, which the queue thread drives through `iotgt::uring`.
         let sock = OwnedFd::from(raw.into_std()?);
         Ok((
             Route::Any,

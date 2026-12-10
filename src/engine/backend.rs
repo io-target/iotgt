@@ -96,7 +96,7 @@ pub trait Backend: Send + Sync + 'static {
     /// Calling it outside an `unsafe` block does not compile:
     ///
     /// ```compile_fail
-    /// use ioutgt::engine::{pool::Seg, Backend};
+    /// use iotgt::engine::{pool::Seg, Backend};
     /// async fn f<B: Backend>(b: &B, segs: &[Seg]) {
     ///     let _ = b.read_segs(0, segs, 0, None).await;
     /// }

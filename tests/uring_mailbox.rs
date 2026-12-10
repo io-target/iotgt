@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ioutgt::uring::{QueueRuntime, RingConfig, mailbox::mailbox};
+use iotgt::uring::{QueueRuntime, RingConfig, mailbox::mailbox};
 
 #[test]
 fn send_wakes_parked_runtime() {

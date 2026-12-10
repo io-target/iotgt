@@ -204,7 +204,7 @@ impl Reactor {
             let mut current = current.borrow_mut();
             if current.is_some() {
                 return Err(io::Error::other(
-                    "thread already has a ioutgt-uring reactor",
+                    "thread already has a iotgt-uring reactor",
                 ));
             }
             let ring = IoUring::builder()
@@ -268,7 +268,7 @@ impl Reactor {
     pub(in crate::uring) fn current() -> io::Result<Rc<Reactor>> {
         CURRENT
             .with(|current| current.borrow().clone())
-            .ok_or_else(|| io::Error::other("no ioutgt-uring reactor on this thread"))
+            .ok_or_else(|| io::Error::other("no iotgt-uring reactor on this thread"))
     }
 
     /// `on_thread_park` hook: park the thread inside `io_uring_enter`.

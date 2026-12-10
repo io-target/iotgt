@@ -9,8 +9,8 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Duration;
 
-use ioutgt::stream::StreamReader;
-use ioutgt::uring::{QueueRuntime, RingConfig};
+use iotgt::stream::StreamReader;
+use iotgt::uring::{QueueRuntime, RingConfig};
 
 /// Send `bytes` as one `libc::send` syscall on `fd`.
 fn send_all(fd: i32, bytes: &[u8]) {

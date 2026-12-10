@@ -4,7 +4,7 @@
 //! respect NUMA / cluster / SMT boundaries and spread present CPUs as
 //! evenly as possible, so pinning IO-queue thread `i` into group `i`
 //! places threads the way locality-aware IRQ spreading places host
-//! nvme queues. The algorithm is ioutgt's own (see `spread.rs` for the
+//! nvme queues. The algorithm is iotgt's own (see `spread.rs` for the
 //! full contract); its exact assignments are not guaranteed to match
 //! any particular kernel's managed-IRQ grouping — only the locality
 //! and evenness properties are.

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use ioutgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 #[test]
 fn sleep_fires_close_to_deadline() {

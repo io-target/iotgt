@@ -4,7 +4,7 @@ use std::io;
 
 use io_uring::{IoUring, Probe, opcode};
 
-/// io_uring capabilities of the running kernel that ioutgt cares about.
+/// io_uring capabilities of the running kernel that iotgt cares about.
 #[derive(Debug, Clone, Copy)]
 #[allow(missing_docs)]
 pub struct Features {

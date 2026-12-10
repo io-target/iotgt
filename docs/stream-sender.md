@@ -1,12 +1,12 @@
 # StreamSender: the gather-send harness for stream transports
 
-`StreamSender` (`ioutgt/src/stream/mod.rs`) is the send path of
+`StreamSender` (`iotgt/src/stream/mod.rs`) is the send path of
 a stream transport. It takes completed work from a queue, packs many
 items into one vectored send, and ships it. In zero-copy (ZC) mode it
 also holds back slot reuse until the kernel drops its page references.
 
 It knows no protocol. The transport gives it one closure that stages
-one work item. `ioutgt-nvme`'s TCP transport is the only user today (its
+one work item. `iotgt-nvme`'s TCP transport is the only user today (its
 wiring is in that package's `docs/nvme-tcp.md`); NBD is planned. The
 recv side is [`StreamReader`](stream-reader.md).
 
@@ -35,10 +35,10 @@ are not protocol-specific, so they live in their own module.
         transport         message encode + staging closure
               |
               v
-        ioutgt::stream       StreamSender: batching, ordering, ZC policy
+        iotgt::stream       StreamSender: batching, ordering, ZC policy
            |        |
            v        v
-  ioutgt::engine    ioutgt::uring
+  iotgt::engine    iotgt::uring
   . SlotArray<C>    . GatherBatch    (arena + iovec mechanics)
   . SendList<W>     . ops::sendmsg*, send_zc_vec_fixed_raw
   . BufPool         . SendZcOp, ZcNotif
@@ -46,7 +46,7 @@ are not protocol-specific, so they live in their own module.
 ```
 
 Per connection, three kinds of task share one queue's slot engine and
-send list (owned by an `ioutgt::queue::Queue`; the recv and send paths
+send list (owned by an `iotgt::queue::Queue`; the recv and send paths
 reach them through the transport's own type) and never call each other:
 
 ```text
@@ -71,23 +71,23 @@ The send loop pulls it. That is the only coupling.
 ## 3. Data structures
 
 ```text
-  StreamSender                                   [ioutgt::stream]
+  StreamSender                                   [iotgt::stream]
     batches: [GatherSendBatch; 2]
-       gather: GatherBatch  ------------------>  [ioutgt::uring]
+       gather: GatherBatch  ------------------>  [iotgt::uring]
        tags_at_cqe, tags_at_notif: Vec<u16>
-       pending_notifs: Vec<ZcNotif>  --------->  [ioutgt::uring]
+       pending_notifs: Vec<ZcNotif>  --------->  [iotgt::uring]
     inflight: VecDeque<usize>    (<= 2)
     vec_fixed_ok, zc_min_avg, zc_* counters
 
   run() borrows, for its whole duration:
-    &SlotArray<C>   release_tag()                [ioutgt::engine]
-    &SendList<W>    next / try_next / poll_next  [ioutgt::engine]
+    &SlotArray<C>   release_tag()                [iotgt::engine]
+    &SendList<W>    next / try_next / poll_next  [iotgt::engine]
 ```
 
 The sender owns its batches. It only borrows the slots and the work
 list.
 
-### 3.1 `GatherBatch` (`ioutgt/src/uring/sendbatch.rs`)
+### 3.1 `GatherBatch` (`iotgt/src/uring/sendbatch.rs`)
 
 Pure byte/pointer plumbing: a header arena, an iovec list, and a
 short-send cursor. No tags, no async.
@@ -118,7 +118,7 @@ short-send cursor. No tags, no async.
 Because `push_raw` merges contiguous chunks, a batch of only headers
 (for example many data solicitations) becomes a single iovec.
 
-### 3.2 Send ops (`ioutgt/src/uring/ops.rs`)
+### 3.2 Send ops (`iotgt/src/uring/ops.rs`)
 
 | Function | Opcode | Returns | CQEs |
 |---|---|---|---|
@@ -216,7 +216,7 @@ pub unsafe fn new(
 - Safety: `ptr` must cover that size and stay alive and unaliased for
   the sender's whole life. Nothing can check this.
 
-### 3.7 What the harness touches in `ioutgt::engine`
+### 3.7 What the harness touches in `iotgt::engine`
 
 | Type | Role for the sender |
 |---|---|
@@ -415,7 +415,7 @@ work arriving.**
 
 ## 8. Teardown
 
-Driven by `Queue::shutdown` (`ioutgt/src/queue/teardown.rs`),
+Driven by `Queue::shutdown` (`iotgt/src/queue/teardown.rs`),
 which the transport's `run_queue` calls with the socket and the
 permit:
 

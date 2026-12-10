@@ -187,7 +187,7 @@ pub struct StreamSender {
     /// IOMMU map costs more than copying a small payload, so small-IO
     /// batches are faster copied even with `--send-zc` on. 0 ⇒ always ZC
     /// (when `send_zc`), matching the pre-gate behavior. Tunable via
-    /// `IOUTGT_ZC_MIN_BYTES` for crossover sweeps.
+    /// `IOTGT_ZC_MIN_BYTES` for crossover sweeps.
     zc_min_avg: usize,
 }
 

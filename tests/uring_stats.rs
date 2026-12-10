@@ -1,12 +1,12 @@
 //! Reactor counters: SQEs (with the send/recv split), CQEs, parks, read
-//! through [`Reactor::stats`](ioutgt::uring::Reactor::stats). The
+//! through [`Reactor::stats`](iotgt::uring::Reactor::stats). The
 //! crate-private thread-local accessors are unit-tested in `uring`.
 
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use ioutgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 #[test]
 fn reactor_counts_sqes_cqes_and_parks() {

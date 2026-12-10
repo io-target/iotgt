@@ -1,6 +1,6 @@
 //! NUMA/cluster/SMT-aware even partition of CPUs into pinning groups.
 //!
-//! Written from ioutgt's own requirements as an independent algorithm —
+//! Written from iotgt's own requirements as an independent algorithm —
 //! not a port of kernel code, and the exact group assignments are not
 //! guaranteed to match the kernel's managed-IRQ spread; only the
 //! locality and evenness properties below are.

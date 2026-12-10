@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use ioutgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 const OPS: usize = 1000;
 

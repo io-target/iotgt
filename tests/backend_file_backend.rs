@@ -4,11 +4,11 @@
 //! here and refuses O_DIRECT, which would exercise only the buffered
 //! fallback).
 
-use ioutgt::backend::FileBackend;
-use ioutgt::engine::buf::AlignedBuf;
-use ioutgt::engine::pool::Seg;
-use ioutgt::engine::{Backend, BackendError, LbaRange};
-use ioutgt::uring::{QueueRuntime, RingConfig};
+use iotgt::backend::FileBackend;
+use iotgt::engine::buf::AlignedBuf;
+use iotgt::engine::pool::Seg;
+use iotgt::engine::{Backend, BackendError, LbaRange};
+use iotgt::uring::{QueueRuntime, RingConfig};
 
 fn scratch_file(name: &str, size: u64) -> std::path::PathBuf {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
@@ -128,7 +128,7 @@ fn temp_dir_roundtrip_either_path() {
     // temp_dir may be tmpfs (no O_DIRECT → buffered/DONTCACHE path) or a
     // real fs (O_DIRECT path); the backend must open and round-trip on
     // whichever it is.
-    let dir = std::env::temp_dir().join(format!("ioutgt-fb-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("iotgt-fb-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("img");
     std::fs::File::create(&path)

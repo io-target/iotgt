@@ -4,7 +4,7 @@
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
-use ioutgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 const MSG_LEN: usize = 64;
 const ROUNDS: usize = 200;

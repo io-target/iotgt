@@ -1,4 +1,4 @@
-# ioutgt
+# iotgt
 
 A protocol-neutral storage-target engine on io_uring, in Rust. It holds
 what a storage frontend (a block protocol over TCP or RDMA) composes:
@@ -45,7 +45,7 @@ clang is newer; see
 Without RDMA, depend on it with default features off:
 
 ```toml
-ioutgt = { version = "0.1", default-features = false, features = ["control", "harness"] }
+iotgt = { version = "0.1", default-features = false, features = ["control", "harness"] }
 ```
 
 ## A minimal frontend
@@ -56,7 +56,7 @@ complete `Transport`: a TCP block protocol (read, write, flush) routed
 `Route::Any`, a `Queue<BlkReq, BlkReply>` fed by a `StreamReader`,
 commands executed through the `Backend` trait, and its own control op.
 [`tests/blk_frontend.rs`](tests/blk_frontend.rs) runs it end to end.
-`ioutgt-nvme` (NVMe/TCP and NVMe/RDMA) is the production frontend.
+`iotgt-nvme` (NVMe/TCP and NVMe/RDMA) is the production frontend.
 
 ## Requirements
 

@@ -7,11 +7,11 @@ const SIBLINGS: &[&str] = &[
 ];
 
 /// The path roots that reach a sibling module from anywhere in a module:
-/// absolute (`crate::`), through the self dev-dependency (`ioutgt::`, usable
+/// absolute (`crate::`), through the self dev-dependency (`iotgt::`, usable
 /// in unit tests), and relative from a module's direct child
 /// (`super::super::`). A module's own `mod.rs` also reaches the crate root
 /// with a single `super::`; [`mod_rs_super_hits`] covers that.
-const ROOTS: &[&str] = &["crate", "ioutgt", "super::super"];
+const ROOTS: &[&str] = &["crate", "iotgt", "super::super"];
 
 /// Sibling modules outside `ok` that `mod.rs` text of `module` reaches with
 /// a single `super::` (the crate root there): `super::<sibling>` and the
@@ -225,7 +225,7 @@ fn dependencies() -> Vec<String> {
     let mut out: Vec<String> = names
         .iter()
         .map(|n| n.trim().trim_matches('"').replace('-', "_"))
-        .filter(|n| n != "ioutgt")
+        .filter(|n| n != "iotgt")
         .collect();
     out.sort();
     out.dedup();
@@ -349,5 +349,5 @@ fn scan_reads_code_not_prose() {
     assert_eq!(lines[3].trim(), "x");
     let deps = dependencies();
     assert!(deps.iter().any(|d| d == "io_uring"), "{deps:?}");
-    assert!(!deps.iter().any(|d| d == "ioutgt"), "{deps:?}");
+    assert!(!deps.iter().any(|d| d == "iotgt"), "{deps:?}");
 }

@@ -5,7 +5,7 @@
 use std::os::fd::RawFd;
 use std::time::Duration;
 
-use ioutgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 fn pollin() -> u32 {
     u32::try_from(libc::POLLIN).expect("POLLIN fits u32")

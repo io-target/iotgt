@@ -7,11 +7,11 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use ioutgt::engine::pool::{BufPool, PAGE};
-use ioutgt::engine::queue::QueueCore;
-use ioutgt::engine::slotq::{SendList, SlotState, Violation};
-use ioutgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown, Unwedge};
-use ioutgt::uring::{QueueRuntime, Reactor, RingConfig, ops};
+use iotgt::engine::pool::{BufPool, PAGE};
+use iotgt::engine::queue::QueueCore;
+use iotgt::engine::slotq::{SendList, SlotState, Violation};
+use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown, Unwedge};
+use iotgt::uring::{QueueRuntime, Reactor, RingConfig, ops};
 
 /// Toy command: an id to echo back after `delay_ms`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,7 +68,7 @@ fn install_without_runtime_skips_registration() {
 fn install_registers_arena_and_reserves_send_arena() {
     let rt = runtime();
     rt.block_on(async {
-        if !ioutgt::uring::fixed_buffers_supported() {
+        if !iotgt::uring::fixed_buffers_supported() {
             eprintln!("kernel lacks fixed buffers; skipping");
             return;
         }
@@ -98,7 +98,7 @@ fn install_registers_arena_and_reserves_send_arena() {
 fn unstarted_drop_releases_fixed_buffer() {
     let rt = runtime();
     rt.block_on(async {
-        if !ioutgt::uring::fixed_buffers_supported() {
+        if !iotgt::uring::fixed_buffers_supported() {
             eprintln!("kernel lacks fixed buffers; skipping");
             return;
         }
@@ -317,7 +317,7 @@ fn dropped_running_handle_leaks() {
     let rt = runtime();
     let reactor = Rc::clone(rt.reactor());
     let (pool, base) = rt.block_on(async {
-        let supported = ioutgt::uring::fixed_buffers_supported();
+        let supported = iotgt::uring::fixed_buffers_supported();
         let base = rt.reactor().fixed_buffers_free();
         let strong = Rc::strong_count(&reactor);
         let mut q: Queue<Req, Reply> = Queue::install(cfg(4));
@@ -375,7 +375,7 @@ fn exec_closure_dropped_after_clean_shutdown() {
 fn fixed_buffer_index_recycled_across_queues() {
     let rt = runtime();
     rt.block_on(async {
-        if !ioutgt::uring::fixed_buffers_supported() {
+        if !iotgt::uring::fixed_buffers_supported() {
             eprintln!("kernel lacks fixed buffers; skipping");
             return;
         }
@@ -468,7 +468,7 @@ fn unstarted_drop_with_executing_slot_leaks() {
     let rt = runtime();
     let reactor = Rc::clone(rt.reactor());
     rt.block_on(async {
-        let supported = ioutgt::uring::fixed_buffers_supported();
+        let supported = iotgt::uring::fixed_buffers_supported();
         let base = rt.reactor().fixed_buffers_free();
         let strong = Rc::strong_count(&reactor);
         let q: Queue<Req, Reply> = Queue::install(cfg(4));
@@ -498,7 +498,7 @@ fn unstarted_drop_with_executing_slot_leaks() {
 fn wedged_exec_leaks() {
     let rt = runtime();
     let weak = rt.block_on(async {
-        let supported = ioutgt::uring::fixed_buffers_supported();
+        let supported = iotgt::uring::fixed_buffers_supported();
         let (q, _got) = echo_queue(QueueConfig {
             teardown_budget: BUDGET,
             ..cfg(4)
@@ -645,7 +645,7 @@ fn late_exec_alone_draws_no_abort() {
 fn panicked_sender_leaks() {
     let rt = runtime();
     rt.block_on(async {
-        let supported = ioutgt::uring::fixed_buffers_supported();
+        let supported = iotgt::uring::fixed_buffers_supported();
         let mut q: Queue<Req, Reply> = Queue::install(QueueConfig {
             teardown_budget: BUDGET,
             ..cfg(4)
@@ -751,7 +751,7 @@ impl Drop for PoolProbe {
 fn resources_dropped_after_fixed_buffer_release() {
     let rt = runtime();
     rt.block_on(async {
-        if !ioutgt::uring::fixed_buffers_supported() {
+        if !iotgt::uring::fixed_buffers_supported() {
             eprintln!("kernel lacks fixed buffers; skipping");
             return;
         }
@@ -777,7 +777,7 @@ fn resources_dropped_after_fixed_buffer_release() {
 fn cancelled_shutdown_leaks() {
     let rt = runtime();
     rt.block_on(async {
-        let supported = ioutgt::uring::fixed_buffers_supported();
+        let supported = iotgt::uring::fixed_buffers_supported();
         let base = rt.reactor().fixed_buffers_free();
         let (q, _got) = echo_queue(cfg(4));
         let pool = Rc::downgrade(q.core().pool());
@@ -825,7 +825,7 @@ fn leaked_queue_releases_reactor_reference() {
     let rt = runtime();
     let reactor = Rc::clone(rt.reactor());
     rt.block_on(async {
-        if !ioutgt::uring::fixed_buffers_supported() {
+        if !iotgt::uring::fixed_buffers_supported() {
             eprintln!("kernel lacks fixed buffers; skipping");
             return;
         }

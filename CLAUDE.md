@@ -1,15 +1,15 @@
-# CLAUDE.md — ioutgt (the library)
+# CLAUDE.md — iotgt (the library)
 
-Guidance for Claude Code when working in `ioutgt/`. Workspace-wide notes
+Guidance for Claude Code when working in `iotgt/`. Workspace-wide notes
 (lints, early-stage policy) are in the root `CLAUDE.md`.
 
 ## Project
 
-`ioutgt` is the protocol-neutral storage-target library: one crate, nine
+`iotgt` is the protocol-neutral storage-target library: one crate, nine
 modules. `docs/architecture.md` is the authoritative as-built spec for
 this side — thread model, reactor, command-slot lifecycle, transport
 contract, module map. Keep it updated when behavior changes.
-`ioutgt-nvme` (sibling package) is the frontend built on it; its spec
+`iotgt-nvme` (sibling package) is the frontend built on it; its spec
 covers the NVMe side.
 
 ## Commands
@@ -17,14 +17,14 @@ covers the NVMe side.
 Run from the workspace root.
 
 ```sh
-cargo test -p ioutgt                          # unit + integration tests
-cargo test -p ioutgt --test uring_echo        # one integration test file
-cargo test -p ioutgt --test layering          # the module DAG
-cargo test -p ioutgt --test blk_frontend      # the test-only blk frontend end to end
-cargo check -p ioutgt --no-default-features   # also: --features control|harness|rdma|test-helpers, --all-features
-cargo test -p ioutgt --no-default-features --features control,harness   # no rdma-core needed
-cargo doc -p ioutgt --no-default-features --features control,harness --no-deps
-cargo publish --dry-run -p ioutgt             # never without --dry-run
+cargo test -p iotgt                          # unit + integration tests
+cargo test -p iotgt --test uring_echo        # one integration test file
+cargo test -p iotgt --test layering          # the module DAG
+cargo test -p iotgt --test blk_frontend      # the test-only blk frontend end to end
+cargo check -p iotgt --no-default-features   # also: --features control|harness|rdma|test-helpers, --all-features
+cargo test -p iotgt --no-default-features --features control,harness   # no rdma-core needed
+cargo doc -p iotgt --no-default-features --features control,harness --no-deps
+cargo publish --dry-run -p iotgt             # never without --dry-run
 ```
 
 Every feature combination must build without warnings (an import only
@@ -35,7 +35,7 @@ one feature uses is gated with it); CI checks each one.
 `control`, `harness` and `rdma` are default-on features (`rdma` links the
 system rdma-core and needs libclang ≤ 19 to build); `test-helpers`
 exposes internal counters and the RDMA loopback scaffolding
-(`ioutgt::rdma::verbs`) to tests only. `ioutgt-nvme` takes `ioutgt` with
+(`iotgt::rdma::verbs`) to tests only. `iotgt-nvme` takes `iotgt` with
 default features off, so its TCP-only build needs no rdma-core.
 
 | Module | Role | May import |
@@ -75,12 +75,12 @@ meet only in the queue's slot engine and send list.
 - **Zero steady-state allocation, zero locks, zero atomic RMW on the IO
   path.** All slots/buffers/tasks are preallocated at queue install.
 - **Cross-thread communication into a queue thread goes only through its
-  mailbox** (`ioutgt::uring`). Queue-thread handles are deliberately not
+  mailbox** (`iotgt::uring`). Queue-thread handles are deliberately not
   `Send`; the type system enforces this rule.
 - **Reactor cancellation safety**: the slab entry, not the op future,
   owns kernel-visible resources. A future dropped mid-flight orphans its
   entry; the entry is freed only on the terminal CQE. Anything touching
-  `ioutgt::uring` op lifecycles must preserve this (stress-tested by
+  `iotgt::uring` op lifecycles must preserve this (stress-tested by
   `tests/uring_drop_stress.rs`). The reactor internals
   (`Reactor::current`, `submit_op`, the slab, `Op`/`MultiOp`/`OpEntry`)
   are `pub(in crate::uring)`: no sibling module may reach them.

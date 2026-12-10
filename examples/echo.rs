@@ -1,4 +1,4 @@
-//! TCP echo server on the `ioutgt::uring` reactor — the syscall-rate fixture.
+//! TCP echo server on the `iotgt::uring` reactor — the syscall-rate fixture.
 //!
 //! Run:    cargo run --release --example echo -- 127.0.0.1:9999
 //! Probe:  strace -c -p $(pidof echo)  while driving load, e.g.
@@ -7,7 +7,7 @@
 
 use std::os::fd::{AsRawFd, OwnedFd};
 
-use ioutgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 fn main() -> std::io::Result<()> {
     let addr = std::env::args()

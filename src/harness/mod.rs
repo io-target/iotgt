@@ -662,12 +662,12 @@ type SharedSenders<T> = Arc<Mutex<Option<PoolSenders<T>>>>;
 fn build_pool<T: Transport>(
     io_cpus: &[Option<usize>],
 ) -> io::Result<(PoolSenders<T>, Vec<PendingThread>)> {
-    let (admin, admin_pending) = make_admin_thread::<T>("ioutgt-admin".into())?;
+    let (admin, admin_pending) = make_admin_thread::<T>("iotgt-admin".into())?;
     let mut io = Vec::with_capacity(io_cpus.len());
     let mut pending: Vec<PendingThread> = Vec::with_capacity(io_cpus.len() + 1);
     pending.push(admin_pending);
     for (i, core_id) in io_cpus.iter().enumerate() {
-        let (tx, io_pending) = make_io_thread::<T>(format!("ioutgt-io{i}"), *core_id)?;
+        let (tx, io_pending) = make_io_thread::<T>(format!("iotgt-io{i}"), *core_id)?;
         io.push(tx);
         pending.push(io_pending);
     }
@@ -761,13 +761,13 @@ fn build_stats_sources<T: Transport>(
                 let _ = pool.admin.send(AdminMsg::Stats { reply, clear });
             }
             None => {
-                let _ = reply.send(zeroed_stats("ioutgt-admin", T::OWNER_KEY));
+                let _ = reply.send(zeroed_stats("iotgt-admin", T::OWNER_KEY));
             }
         }
     }));
     for i in 0..io_threads {
         let io = Arc::clone(senders);
-        let name = format!("ioutgt-io{i}");
+        let name = format!("iotgt-io{i}");
         sources.push(Box::new(move |clear, reply| {
             match io
                 .lock()
@@ -1030,7 +1030,7 @@ async fn control_loop<T: Transport>(
     }
 
     let _ = addr_tx.send(Ok(local));
-    info!(%local, "ioutgt listening");
+    info!(%local, "iotgt listening");
 
     // Config is shared into each per-connection handshake task.
     let config = Arc::new(config);
@@ -1064,7 +1064,7 @@ pub fn spawn<T: Transport>(config: TargetConfig<T::Config>) -> io::Result<Socket
     // The control thread reports the bound address back synchronously.
     let (addr_tx, addr_rx) = mpsc::channel::<io::Result<SocketAddr>>();
     std::thread::Builder::new()
-        .name("ioutgt-control".into())
+        .name("iotgt-control".into())
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1252,7 +1252,7 @@ mod tests {
 
     #[test]
     fn socket_probe_distinguishes_live_stale_missing() {
-        let dir = std::env::temp_dir().join(format!("ioutgt-probe-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("iotgt-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ctl.sock");
 

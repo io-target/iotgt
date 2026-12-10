@@ -2,7 +2,7 @@
 
 use std::os::fd::AsRawFd;
 
-use ioutgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 #[test]
 fn write_fsync_read_roundtrip() {
@@ -19,7 +19,7 @@ fn write_fsync_read_roundtrip() {
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
     rt.block_on(async move {
-        let data: Box<[u8]> = b"hello ioutgt".to_vec().into_boxed_slice();
+        let data: Box<[u8]> = b"hello iotgt".to_vec().into_boxed_slice();
         let (res, _) = ops::write_at(fd, data, 0).unwrap().await;
         assert_eq!(res.unwrap(), 12);
 
@@ -31,7 +31,7 @@ fn write_fsync_read_roundtrip() {
         let buf = vec![0u8; 12].into_boxed_slice();
         let (res, buf) = ops::read_at(fd, buf, 0).unwrap().await;
         assert_eq!(res.unwrap(), 12);
-        assert_eq!(&buf[..], b"hello ioutgt");
+        assert_eq!(&buf[..], b"hello iotgt");
     });
 }
 
@@ -204,14 +204,14 @@ fn fixed_file_writev_readv_roundtrip() {
         let target = match reactor.fixed_file_index(fd) {
             Some(idx) => {
                 assert!(
-                    ioutgt::uring::fixed_files_supported(),
+                    iotgt::uring::fixed_files_supported(),
                     "got a fixed-file index but support reported false"
                 );
                 ops::BackendFd::Fixed(idx)
             }
             None => {
                 assert!(
-                    !ioutgt::uring::fixed_files_supported(),
+                    !iotgt::uring::fixed_files_supported(),
                     "no index handed out despite fixed-file support"
                 );
                 eprintln!("kernel lacks fixed-file table; falling back to Raw");

@@ -1,4 +1,4 @@
-//! End-to-end tests of the `ioutgt` harness, queue and control socket
+//! End-to-end tests of the `iotgt` harness, queue and control socket
 //! through a tiny block frontend ("blk", `blk_common`) that uses no NVMe
 //! code: a real target on an ephemeral port, driven by a blocking client.
 
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use blk_common::{
     BLOCK, BlkClient, BlkConfig, BlkReq, BlkTransport, OP_FLUSH, OP_READ, OP_WRITE, status_of,
 };
-use ioutgt::harness::TargetConfig;
+use iotgt::harness::TargetConfig;
 
 const GET_STATS: &str = r#"{"op":"GET_STATS"}"#;
 
@@ -43,7 +43,7 @@ impl Target {
     ) -> Target {
         let dir = tempfile::tempdir().expect("tempdir");
         let socket = dir.path().join("ctl.sock");
-        let addr = ioutgt::harness::spawn::<BlkTransport>(TargetConfig {
+        let addr = iotgt::harness::spawn::<BlkTransport>(TargetConfig {
             listen: "127.0.0.1:0".parse().expect("static addr"),
             io_threads,
             pin_threads: false,
@@ -66,7 +66,7 @@ impl Target {
     /// One control-socket request; the parsed JSON reply.
     fn ctl(&self, request: &str) -> serde_json::Value {
         let line =
-            ioutgt::harness::client::ctl_request(&self.socket, request).expect("control request");
+            iotgt::harness::client::ctl_request(&self.socket, request).expect("control request");
         serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad reply {line:?}: {e}"))
     }
 }
@@ -261,7 +261,7 @@ fn route_any_spreads_connections() {
     let mut owners = Vec::new();
     for thread in busy {
         let name = thread["name"].as_str().unwrap_or_default();
-        assert!(name.starts_with("ioutgt-io"), "{stats}");
+        assert!(name.starts_with("iotgt-io"), "{stats}");
         let queues = thread["queues"].as_array().unwrap();
         assert_eq!(queues.len(), 1, "{stats}");
         assert_eq!(queues[0]["write_cmds"], 1, "{stats}");
