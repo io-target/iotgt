@@ -163,12 +163,12 @@ impl<C: Copy + 'static, W: 'static> Queue<C, W> {
     pub fn install(cfg: QueueConfig<C>) -> Self {
         let core = QueueCore::new(cfg.qid, cfg.sqsize, cfg.pool_bytes, cfg.init);
         let send = Rc::new(SendList::new(cfg.sqsize));
-        let arena = ArenaRegistration::register(core.slots.pool());
+        let arena = ArenaRegistration::register(core.slots().pool());
         if arena.is_some() && cfg.send_arena_bytes > 0 {
             // Reserve now, before any slot leases, so a contiguous run is
             // guaranteed; `None` (no run that large) leaves `send_arena`
             // unset, which the transport can see.
-            let _ = core.slots.pool().reserve_arena(cfg.send_arena_bytes);
+            let _ = core.slots().pool().reserve_arena(cfg.send_arena_bytes);
         }
         Queue {
             arena,
@@ -259,12 +259,12 @@ impl<C: Copy + 'static, W: 'static> Drop for Queue<C, W> {
     fn drop(&mut self) {
         // The transport's poison hook may capture a raw fd: disarm it
         // before the transport can close that fd.
-        self.core.slots.set_poison_hook(None);
+        self.core.slots().set_poison_hook(None);
         match self.phase {
             // No slot task ever ran and no slot is executing. Release the
             // registration (take the index, then unregister) before the
             // `Rc`s.
-            Phase::Installed if self.core.slots.executing() == 0 => drop(self.arena.take()),
+            Phase::Installed if self.core.slots().executing() == 0 => drop(self.arena.take()),
             // Unstarted, but the transport left a slot executing, so a
             // backend op may still reference slot memory.
             Phase::Installed => self.leak(),

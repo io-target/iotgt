@@ -58,9 +58,9 @@ fn install_without_runtime_skips_registration() {
         send_arena_bytes: 2 * PAGE,
         ..cfg(4)
     });
-    assert_eq!(q.core().slots.pool().buf_index(), None);
-    assert!(q.core().slots.pool().send_arena().is_none());
-    assert_eq!(q.core().sqsize, 4);
+    assert_eq!(q.core().slots().pool().buf_index(), None);
+    assert!(q.core().slots().pool().send_arena().is_none());
+    assert_eq!(q.core().sqsize(), 4);
     drop(q);
 }
 
@@ -79,7 +79,7 @@ fn install_registers_arena_and_reserves_send_arena() {
             send_arena_bytes: want,
             ..cfg(4)
         });
-        let pool = q.core().slots.pool();
+        let pool = q.core().slots().pool();
         assert!(pool.buf_index().is_some(), "arena registered");
         assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
         let (ptr, len) = pool.send_arena().expect("send arena reserved");
@@ -107,7 +107,7 @@ fn unstarted_drop_releases_fixed_buffer() {
         // the table dry and a later install would come back `None`.
         for i in 0..129 {
             let q: Queue<Req, Reply> = Queue::install(cfg(4));
-            assert!(q.core().slots.pool().buf_index().is_some(), "cycle {i}");
+            assert!(q.core().slots().pool().buf_index().is_some(), "cycle {i}");
             drop(q);
         }
         assert_eq!(rt.reactor().fixed_buffers_free(), base);
@@ -149,7 +149,7 @@ async fn echo_sender(
 ) {
     while let Some(reply) = send.next().await {
         got.borrow_mut().push(reply);
-        core.slots.release_tag(reply.tag);
+        core.slots().release_tag(reply.tag);
     }
 }
 
@@ -218,10 +218,13 @@ impl Gate {
 /// for execs that cannot finish on their own (`WEDGE`, or gated): a timed
 /// exec could finish before this observes it.
 async fn submit_executing(core: &QueueCore<Req>, req: Req) {
-    let before = core.slots.executing();
-    let tag = core.slots.claim_tag().expect("free tag");
-    core.slots.submit(tag, req);
-    wait_until("the exec to start", || core.slots.executing() == before + 1).await;
+    let before = core.slots().executing();
+    let tag = core.slots().claim_tag().expect("free tag");
+    core.slots().submit(tag, req);
+    wait_until("the exec to start", || {
+        core.slots().executing() == before + 1
+    })
+    .await;
 }
 
 /// Stands in for the transport's resources `R`; records its drop.
@@ -250,8 +253,8 @@ fn echo_round_trip_full_depth() {
         const N: u32 = 64;
         const DELAYS: [u16; 5] = [0, 1, 3, 0, 2];
         for id in 0..N {
-            let tag = core.slots.await_tag().await.expect("queue not poisoned");
-            core.slots.submit(
+            let tag = core.slots().await_tag().await.expect("queue not poisoned");
+            core.slots().submit(
                 tag,
                 Req {
                     id,
@@ -260,7 +263,7 @@ fn echo_round_trip_full_depth() {
             );
         }
         wait_until("all replies", || {
-            got.borrow().len() == N as usize && core.slots.idle()
+            got.borrow().len() == N as usize && core.slots().idle()
         })
         .await;
 
@@ -272,9 +275,9 @@ fn echo_round_trip_full_depth() {
             "each id answered exactly once"
         );
         assert!(got.borrow().iter().all(|r| r.tag < 8));
-        assert!(core.slots.idle());
-        assert_eq!(core.slots.executing(), 0);
-        assert!(core.slots.violation().is_none());
+        assert!(core.slots().idle());
+        assert_eq!(core.slots().executing(), 0);
+        assert!(core.slots().violation().is_none());
         assert_eq!(q.shutdown(|_| {}, ()).await, Teardown::Clean);
     });
 }
@@ -290,14 +293,14 @@ fn refused_begin_respond_skips_push() {
         // queue. The loop must not push the reply.
         let rogue = Rc::clone(&core);
         q.start(async move |tag, req| {
-            assert!(rogue.slots.begin_respond(tag));
+            assert!(rogue.slots().begin_respond(tag));
             Reply { tag, id: req.id }
         });
-        let tag = core.slots.claim_tag().unwrap();
-        core.slots.submit(tag, Req { id: 7, delay_ms: 0 });
-        wait_until("the violation", || core.slots.violation().is_some()).await;
+        let tag = core.slots().claim_tag().unwrap();
+        core.slots().submit(tag, Req { id: 7, delay_ms: 0 });
+        wait_until("the violation", || core.slots().violation().is_some()).await;
 
-        let v = core.slots.violation().unwrap();
+        let v = core.slots().violation().unwrap();
         assert_eq!(
             (v.tag, v.op, v.found),
             (tag, "begin_respond", SlotState::Responding)
@@ -307,7 +310,7 @@ fn refused_begin_respond_skips_push() {
             "no send work after a refusal"
         );
         // The task is back in await_command; the other slot still works.
-        let other = core.slots.claim_tag().unwrap();
+        let other = core.slots().claim_tag().unwrap();
         assert_ne!(other, tag);
     });
 }
@@ -322,7 +325,7 @@ fn dropped_running_handle_leaks() {
         let strong = Rc::strong_count(&reactor);
         let mut q: Queue<Req, Reply> = Queue::install(cfg(4));
         q.start(async |tag, req| echo(tag, req).await);
-        let pool = Rc::downgrade(q.core().slots.pool());
+        let pool = Rc::downgrade(q.core().slots().pool());
         drop(q);
 
         let held = pool.upgrade().expect("arena alive");
@@ -356,10 +359,10 @@ fn exec_closure_dropped_after_clean_shutdown() {
             echo(tag, req).await
         });
         let core = Rc::clone(q.core());
-        let tag = core.slots.claim_tag().unwrap();
-        core.slots.submit(tag, Req { id: 1, delay_ms: 0 });
+        let tag = core.slots().claim_tag().unwrap();
+        core.slots().submit(tag, Req { id: 1, delay_ms: 0 });
         wait_until("the reply", || q.send().try_next().is_some()).await;
-        core.slots.release_tag(tag);
+        core.slots().release_tag(tag);
         assert!(weak.upgrade().is_some(), "the slot tasks hold the closure");
 
         assert_eq!(q.shutdown(|_| {}, ()).await, Teardown::Clean);
@@ -382,7 +385,7 @@ fn fixed_buffer_index_recycled_across_queues() {
         let base = rt.reactor().fixed_buffers_free();
         for i in 0..129 {
             let (q, _got) = echo_queue(cfg(4));
-            assert!(q.core().slots.pool().buf_index().is_some(), "cycle {i}");
+            assert!(q.core().slots().pool().buf_index().is_some(), "cycle {i}");
             assert_eq!(q.shutdown(|_| {}, ()).await, Teardown::Clean, "cycle {i}");
         }
         assert_eq!(rt.reactor().fixed_buffers_free(), base);
@@ -405,7 +408,7 @@ fn shutdown_drains_executing_before_closing_send() {
         for id in 0..4 {
             submit_executing(&core, Req { id, delay_ms: 0 }).await;
         }
-        assert_eq!(core.slots.executing(), 4);
+        assert_eq!(core.slots().executing(), 4);
         // The four execs finish 20 ms into the drain.
         tokio::task::spawn_local(async move {
             sleep_ms(20).await;
@@ -417,7 +420,7 @@ fn shutdown_drains_executing_before_closing_send() {
             let (seen, core) = (Rc::clone(&seen), Rc::clone(&core));
             move |step| {
                 assert_eq!(step, Unwedge::Signal, "a prompt drain needs no abort");
-                seen.set(Some(core.slots.executing()));
+                seen.set(Some(core.slots().executing()));
             }
         };
         assert_eq!(q.shutdown(unwedge, ()).await, Teardown::Clean);
@@ -425,7 +428,7 @@ fn shutdown_drains_executing_before_closing_send() {
         let mut ids: Vec<u32> = got.borrow().iter().map(|r| r.id).collect();
         ids.sort_unstable();
         assert_eq!(ids, [0, 1, 2, 3], "every in-flight exec delivered");
-        assert!(core.slots.idle());
+        assert!(core.slots().idle());
     });
 }
 
@@ -445,9 +448,9 @@ fn exec_started_during_drain_is_waited_for() {
         // Submitted but not yet picked up: the slot is `Ready`, so step 1
         // sees nothing executing and passes at once. Its task only starts
         // the exec once `shutdown` yields, during step 4.
-        let tag = core.slots.claim_tag().expect("free tag");
-        core.slots.submit(tag, Req { id: 1, delay_ms: 0 });
-        assert_eq!(core.slots.executing(), 0);
+        let tag = core.slots().claim_tag().expect("free tag");
+        core.slots().submit(tag, Req { id: 1, delay_ms: 0 });
+        assert_eq!(core.slots().executing(), 0);
         // The exec finishes 20 ms into the drain, well inside the budget.
         tokio::task::spawn_local({
             let gate = Rc::clone(&gate);
@@ -459,7 +462,7 @@ fn exec_started_during_drain_is_waited_for() {
 
         let t = q.shutdown(|_| {}, ()).await;
         assert_eq!(t, Teardown::Clean, "a late exec is drained, not leaked");
-        assert_eq!(core.slots.executing(), 0);
+        assert_eq!(core.slots().executing(), 0);
     });
 }
 
@@ -472,15 +475,15 @@ fn unstarted_drop_with_executing_slot_leaks() {
         let base = rt.reactor().fixed_buffers_free();
         let strong = Rc::strong_count(&reactor);
         let q: Queue<Req, Reply> = Queue::install(cfg(4));
-        let pool = Rc::downgrade(q.core().slots.pool());
+        let pool = Rc::downgrade(q.core().slots().pool());
         // A transport that drives a slot itself (no `start`) can leave it
         // executing, i.e. inside a backend op that may reference slot
         // memory.
         let core = Rc::clone(q.core());
-        let tag = core.slots.claim_tag().expect("free tag");
-        core.slots.submit(tag, Req { id: 1, delay_ms: 0 });
-        let _cmd = core.slots.await_command(tag).await;
-        assert_eq!(core.slots.executing(), 1);
+        let tag = core.slots().claim_tag().expect("free tag");
+        core.slots().submit(tag, Req { id: 1, delay_ms: 0 });
+        let _cmd = core.slots().await_command(tag).await;
+        assert_eq!(core.slots().executing(), 1);
         drop(core);
         drop(q);
 
@@ -525,7 +528,7 @@ fn wedged_exec_leaks() {
         );
         assert!(!dropped.get(), "R must be leaked with the queue");
         let core = weak.upgrade().expect("queue leaked");
-        assert_eq!(core.slots.pool().buf_index().is_some(), supported);
+        assert_eq!(core.slots().pool().buf_index().is_some(), supported);
         weak
     });
     // The LocalSet (and the wedged task with it) is gone; the leaked queue
@@ -544,7 +547,7 @@ fn wedged_sender_leaks() {
         q.start(async |tag, req| echo(tag, req).await);
         // A sender that ignores `close` (a send op that never completes).
         q.spawn_sender(std::future::pending::<()>());
-        let pool = Rc::downgrade(q.core().slots.pool());
+        let pool = Rc::downgrade(q.core().slots().pool());
 
         let (r, dropped) = resources();
         let t = q.shutdown(|_| {}, r).await;
@@ -626,8 +629,8 @@ fn late_exec_alone_draws_no_abort() {
         let core = Rc::clone(q.core());
         // `Ready` at step 1, so its exec starts during step 4 and runs
         // past the grace (50 ms).
-        let tag = core.slots.claim_tag().expect("free tag");
-        core.slots.submit(tag, Req { id: 1, delay_ms: 0 });
+        let tag = core.slots().claim_tag().expect("free tag");
+        core.slots().submit(tag, Req { id: 1, delay_ms: 0 });
         tokio::task::spawn_local({
             let gate = Rc::clone(&gate);
             async move {
@@ -662,7 +665,7 @@ fn panicked_sender_leaks() {
             }
         });
         wait_until("the sender to panic", || panicked.get()).await;
-        let pool = Rc::downgrade(q.core().slots.pool());
+        let pool = Rc::downgrade(q.core().slots().pool());
 
         let (r, dropped) = resources();
         let t = q.shutdown(|_| {}, r).await;
@@ -697,7 +700,7 @@ fn panicked_exec_leaks() {
                 echo(tag, req).await
             },
         );
-        let pool = Rc::downgrade(q.core().slots.pool());
+        let pool = Rc::downgrade(q.core().slots().pool());
         // The panic unwinds the slot task between `await_command` and
         // `begin_respond`, so the slot stays counted as executing.
         submit_executing(
@@ -709,7 +712,7 @@ fn panicked_exec_leaks() {
         )
         .await;
         tokio::task::yield_now().await;
-        assert_eq!(q.core().slots.executing(), 1, "the slot stays executing");
+        assert_eq!(q.core().slots().executing(), 1, "the slot stays executing");
 
         let (r, dropped) = resources();
         let t = q.shutdown(|_| {}, r).await;
@@ -760,12 +763,12 @@ fn resources_dropped_after_fixed_buffer_release() {
         // Without a registration there is nothing to release first, and
         // the assertions below would pass vacuously.
         assert!(
-            q.core().slots.pool().buf_index().is_some(),
+            q.core().slots().pool().buf_index().is_some(),
             "arena registered"
         );
         let seen = Rc::new(Cell::new(None));
         let probe = PoolProbe {
-            pool: Rc::clone(q.core().slots.pool()),
+            pool: Rc::clone(q.core().slots().pool()),
             reactor: Rc::clone(rt.reactor()),
             seen: Rc::clone(&seen),
         };
@@ -783,7 +786,7 @@ fn cancelled_shutdown_leaks() {
         let supported = iotgt::uring::fixed_buffers_supported();
         let base = rt.reactor().fixed_buffers_free();
         let (q, _got) = echo_queue(cfg(4));
-        let pool = Rc::downgrade(q.core().slots.pool());
+        let pool = Rc::downgrade(q.core().slots().pool());
         submit_executing(
             q.core(),
             Req {
@@ -813,7 +816,7 @@ fn unpolled_shutdown_drop_leaks() {
     let rt = runtime();
     rt.block_on(async {
         let (q, _got) = echo_queue(cfg(4));
-        let pool = Rc::downgrade(q.core().slots.pool());
+        let pool = Rc::downgrade(q.core().slots().pool());
         let (r, dropped) = resources();
         // Dropped before its first poll: R must not be released while the
         // started queue leaks.
@@ -874,7 +877,7 @@ fn violation() -> Violation {
 fn arm_hook(core: &QueueCore<Req>) -> Rc<Cell<bool>> {
     let fired = Rc::new(Cell::new(false));
     let f = Rc::clone(&fired);
-    core.slots
+    core.slots()
         .set_poison_hook(Some(Box::new(move || f.set(true))));
     fired
 }
@@ -886,7 +889,7 @@ fn shutdown_disarms_poison_hook() {
         // Control: an armed hook fires on the first violation.
         let (q, _got) = echo_queue(cfg(4));
         let fired = arm_hook(q.core());
-        q.core().slots.poison(violation());
+        q.core().slots().poison(violation());
         assert!(fired.get(), "hook armed");
         assert_eq!(q.shutdown(|_| {}, ()).await, Teardown::Clean);
 
@@ -894,7 +897,7 @@ fn shutdown_disarms_poison_hook() {
         let core = Rc::clone(q.core());
         let fired = arm_hook(&core);
         assert_eq!(q.shutdown(|_| {}, ()).await, Teardown::Clean);
-        core.slots.poison(violation());
+        core.slots().poison(violation());
         assert!(!fired.get(), "hook ran after shutdown");
 
         // Disarmed when shutdown starts, not only when it ends: a task that
@@ -904,10 +907,10 @@ fn shutdown_disarms_poison_hook() {
         let fired = arm_hook(&core);
         let poison = {
             let core = Rc::clone(&core);
-            move |_| core.slots.poison(violation())
+            move |_| core.slots().poison(violation())
         };
         assert_eq!(q.shutdown(poison, ()).await, Teardown::Clean);
-        assert!(core.slots.violation().is_some());
+        assert!(core.slots().violation().is_some());
         assert!(!fired.get(), "hook ran during shutdown");
     });
 }
@@ -920,7 +923,7 @@ fn drop_disarms_poison_hook() {
         let core = Rc::clone(q.core());
         let fired = arm_hook(&core);
         drop(q);
-        core.slots.poison(violation());
+        core.slots().poison(violation());
         assert!(!fired.get(), "hook ran after the queue was dropped");
     });
 }
@@ -946,7 +949,7 @@ fn pool_waiter_does_not_hold_up_teardown() {
             q.start({
                 let (core, leases) = (Rc::clone(&core), Rc::clone(&leases));
                 async move |tag, req: Req| {
-                    let leased = core.slots.lease_await(tag, POOL_BYTES).await;
+                    let leased = core.slots().lease_await(tag, POOL_BYTES).await;
                     leases.borrow_mut().push((req.id, leased));
                     Reply { tag, id: req.id }
                 }
@@ -958,10 +961,10 @@ fn pool_waiter_does_not_hold_up_teardown() {
 
             // The first exec takes every page, and its reply is never sent:
             // the send path is gone, so nothing releases its tag.
-            let first = core.slots.claim_tag().expect("free tag");
-            core.slots.submit(first, Req { id: 1, delay_ms: 0 });
+            let first = core.slots().claim_tag().expect("free tag");
+            core.slots().submit(first, Req { id: 1, delay_ms: 0 });
             wait_until("the first reply", || {
-                core.slots.slot(first).state() == SlotState::Responding
+                core.slots().slot(first).state() == SlotState::Responding
             })
             .await;
             // The second parks on the empty pool, counted as executing.

@@ -99,12 +99,12 @@ impl<C: Copy + 'static, W: 'static> Queue<C, W> {
     ) -> impl Future<Output = Teardown> {
         // Both before the future exists, so they also hold for a future
         // dropped without ever being polled.
-        self.core.slots.set_poison_hook(None);
+        self.core.slots().set_poison_hook(None);
         let resources = ManuallyDrop::new(resources);
         async move {
             let mut this = self;
-            this.core.slots.pool().close();
-            quiesce(this.budget, || this.core.slots.executing() == 0).await;
+            this.core.slots().pool().close();
+            quiesce(this.budget, || this.core.slots().executing() == 0).await;
             this.send.close();
             unwedge(Unwedge::Signal);
             // Wait on both: a slot that was `Ready` (submitted, not yet
@@ -124,7 +124,7 @@ impl<C: Copy + 'static, W: 'static> Queue<C, W> {
 
             // Re-read both as the safety check: no await from here on, so
             // nothing can change between the check and the release.
-            let executing = this.core.slots.executing();
+            let executing = this.core.slots().executing();
             let sender_running = this.sender.running();
             let sender_panicked = matches!(this.sender, Sender::Panicked);
             if executing > 0 || sender_running || sender_panicked {
@@ -146,7 +146,7 @@ impl<C: Copy + 'static, W: 'static> Queue<C, W> {
     /// Step 4's condition: no slot is executing and the sender, if any,
     /// has ended.
     fn drained(&mut self) -> bool {
-        self.core.slots.executing() == 0 && !self.sender.running()
+        self.core.slots().executing() == 0 && !self.sender.running()
     }
 
     /// The clean path, once nothing references slot memory: abort the

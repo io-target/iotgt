@@ -20,7 +20,7 @@ where
     F: AsyncFn(u16, C) -> W + 'static,
 {
     let exec = Rc::new(exec);
-    (0..core.sqsize)
+    (0..core.sqsize())
         .map(|tag| {
             tokio::task::spawn_local(slot_loop(
                 tag,
@@ -41,11 +41,11 @@ where
     F: AsyncFn(u16, C) -> W + 'static,
 {
     loop {
-        let cmd = core.slots.await_command(tag).await;
+        let cmd = core.slots().await_command(tag).await;
         let work = exec(tag, cmd).await;
         // Refused: the queue is poisoned and the transport closes it.
         // Queue nothing; the slot is not ours to respond on.
-        if !core.slots.begin_respond(tag) {
+        if !core.slots().begin_respond(tag) {
             continue;
         }
         send.push(work);

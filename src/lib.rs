@@ -79,9 +79,9 @@ pub mod uring;
 /// use iotgt::uring::BackendFd;
 /// ```
 ///
-/// `QueueCore` is not a smart pointer: slot methods are called on its
-/// `slots` field, and the slot count is read as `sqsize` or
-/// `slots.nslots()`.
+/// `QueueCore` is not a smart pointer: slot methods are called on
+/// `slots()`, and the slot count is read as `sqsize()` or
+/// `slots().nslots()`.
 ///
 /// ```compile_fail,E0599
 /// let core = iotgt::engine::queue::QueueCore::new(1, 4, 4096, 0u64);
@@ -90,7 +90,23 @@ pub mod uring;
 ///
 /// ```compile_fail,E0616
 /// let core = iotgt::engine::queue::QueueCore::new(1, 4, 4096, 0u64);
-/// let _ = core.slots.nslots;
+/// let _ = core.slots().nslots;
+/// ```
+///
+/// `QueueCore`'s fields are private and `new` is its only constructor, so
+/// its depth is its slot count by construction.
+///
+/// ```compile_fail,E0451
+/// use std::rc::Rc;
+/// use iotgt::engine::queue::{QueueCore, QueueStats};
+/// use iotgt::engine::slotq::SlotArray;
+/// let slots = SlotArray::new(4, 4096, 0u64);
+/// let _ = QueueCore { slots, qid: 1, stats: Rc::new(QueueStats::new(1)) };
+/// ```
+///
+/// ```compile_fail,E0616
+/// let core = iotgt::engine::queue::QueueCore::new(1, 4, 4096, 0u64);
+/// let _ = core.qid;
 /// ```
 ///
 /// A `BufRing`'s recv bookkeeping is crate-private: `StreamReader` turns

@@ -164,24 +164,20 @@ impl QueueStatsSnapshot {
 /// request header for NBD). The send list is deliberately absent — its
 /// work type belongs to the transport ([`crate::engine::slotq::SendList`]
 /// instantiated next to this in the transport's composite).
+///
+/// The fields are private and [`new`](Self::new) is the only constructor,
+/// so the queue depth is the slot count by construction.
 pub struct QueueCore<C: Copy> {
-    /// The command slots: claim, submit and release tags here
-    /// (`core.slots.claim_tag()`).
-    pub slots: SlotArray<C>,
-    /// Queue depth in entries; equals `slots.nslots()`.
-    pub sqsize: u16,
-    /// Protocol-assigned queue id, reporting identity only.
-    pub qid: u16,
-    /// Lifetime IO counters, shared with the owning thread's stats
-    /// list.
-    pub stats: Rc<QueueStats>,
+    slots: SlotArray<C>,
+    qid: u16,
+    stats: Rc<QueueStats>,
 }
 
 impl<C: Copy> std::fmt::Debug for QueueCore<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("QueueCore")
             .field("qid", &self.qid)
-            .field("sqsize", &self.sqsize)
+            .field("sqsize", &self.sqsize())
             .field("slots", &self.slots)
             .field("stats", &self.stats)
             .finish()
@@ -194,10 +190,30 @@ impl<C: Copy> QueueCore<C> {
     pub fn new(qid: u16, sqsize: u16, pool_bytes: usize, init: C) -> Rc<QueueCore<C>> {
         Rc::new(QueueCore {
             slots: SlotArray::new(sqsize, pool_bytes, init),
-            sqsize,
             qid,
             stats: Rc::new(QueueStats::new(qid)),
         })
+    }
+
+    /// The command slots: claim, submit and release tags here
+    /// (`core.slots().claim_tag()`).
+    pub fn slots(&self) -> &SlotArray<C> {
+        &self.slots
+    }
+
+    /// Queue depth in entries: the slot count.
+    pub fn sqsize(&self) -> u16 {
+        self.slots.nslots()
+    }
+
+    /// Protocol-assigned queue id, reporting identity only.
+    pub fn qid(&self) -> u16 {
+        self.qid
+    }
+
+    /// Lifetime IO counters, shared with the owning thread's stats list.
+    pub fn stats(&self) -> &Rc<QueueStats> {
+        &self.stats
     }
 }
 
@@ -213,8 +229,8 @@ mod tests {
         #[derive(Clone, Copy)]
         struct Sqe;
         let q = QueueCore::new(7, 4, 4096, Sqe);
-        let tag = q.slots.claim_tag().unwrap();
-        q.slots.submit(tag, Sqe);
+        let tag = q.slots().claim_tag().unwrap();
+        q.slots().submit(tag, Sqe);
         let s = format!("{q:?}");
         assert!(
             s.starts_with(
@@ -224,27 +240,37 @@ mod tests {
             "{s}"
         );
         assert_eq!(
-            format!("{:?}", q.slots.slot(tag)),
+            format!("{:?}", q.slots().slot(tag)),
             "Slot { state: Ready, data_len: 0, recv_offset: 0, .. }"
         );
+    }
+
+    /// The getters report what `new` was given, and the depth is the slot
+    /// count: there is no separate depth field to fall out of step.
+    #[test]
+    fn getters_report_the_constructed_queue() {
+        let q = QueueCore::new(9, 6, 4096, 0u64);
+        assert_eq!((q.qid(), q.sqsize(), q.slots().nslots()), (9, 6, 6));
+        assert_eq!(q.stats().qid, 9);
+        assert_eq!(q.slots().free_tags(), 6);
     }
 
     #[test]
     fn tag_lifecycle() {
         let q = QueueCore::new(1, 4, 4096, 0u64);
-        assert_eq!(q.slots.nslots(), q.sqsize);
+        assert_eq!(q.slots().nslots(), q.sqsize());
         // Claim all four tags; the fifth fails.
-        let tags: Vec<u16> = (0..4).map(|_| q.slots.claim_tag().unwrap()).collect();
-        assert!(q.slots.claim_tag().is_none());
-        assert!(!q.slots.idle());
+        let tags: Vec<u16> = (0..4).map(|_| q.slots().claim_tag().unwrap()).collect();
+        assert!(q.slots().claim_tag().is_none());
+        assert!(!q.slots().idle());
 
         // Walk one slot through the full lifecycle, including the
         // await_command transition (Ready).
         let tag = tags[0];
-        q.slots.submit(tag, 0u64);
-        assert_eq!(q.slots.slot(tag).state(), SlotState::Ready);
+        q.slots().submit(tag, 0u64);
+        assert_eq!(q.slots().slot(tag).state(), SlotState::Ready);
         {
-            let fut = q.slots.await_command(tag);
+            let fut = q.slots().await_command(tag);
             let mut fut = std::pin::pin!(fut);
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
@@ -252,13 +278,13 @@ mod tests {
                 panic!("ready slot must dispatch immediately");
             };
         }
-        assert_eq!(q.slots.executing(), 1);
-        assert!(q.slots.begin_respond(tag));
-        assert_eq!(q.slots.executing(), 0);
-        assert_eq!(q.slots.slot(tag).state(), SlotState::Responding);
-        q.slots.release_tag(tag);
-        assert_eq!(q.slots.slot(tag).state(), SlotState::Free);
-        assert_eq!(q.slots.free_tags(), 1);
+        assert_eq!(q.slots().executing(), 1);
+        assert!(q.slots().begin_respond(tag));
+        assert_eq!(q.slots().executing(), 0);
+        assert_eq!(q.slots().slot(tag).state(), SlotState::Responding);
+        q.slots().release_tag(tag);
+        assert_eq!(q.slots().slot(tag).state(), SlotState::Free);
+        assert_eq!(q.slots().free_tags(), 1);
     }
 
     #[test]
