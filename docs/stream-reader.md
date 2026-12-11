@@ -1,40 +1,86 @@
 # StreamReader: the recv byte source for stream transports
 
-`StreamReader` (`src/stream/reader.rs`) is the byte
-plumbing of a stream transport's recv path. It holds the socket fd,
-issues the recv ops, and hands the transport a window of received
-bytes. For large payloads it can receive straight into caller memory.
+`StreamReader` (`src/stream/reader.rs`) is the byte plumbing of a
+stream transport's receive path. This guide explains how it works, for
+a reader who is new to the code.
+
+What it does:
+
+- It holds the socket fd and issues the receive operations.
+- It hands the transport a window of received bytes.
+- For large payloads it can receive straight into caller memory.
 
 It knows no protocol and no slots. It deals only in byte windows and
 caller-supplied iovecs. Framing, header decode, digests, payload
-reassembly, and dispatch stay in the transport. `iotgt-nvme`'s TCP
-transport is the only user today (its wiring is in that repository's
-[`docs/nvme-tcp.md`](https://github.com/io-target/iotgt-nvme/blob/main/docs/nvme-tcp.md)).
-The send side is [`StreamSender`](stream-sender.md).
+reassembly and dispatch stay in the transport.
 
+| Related | Where |
+|---------|-------|
+| The send side | [`StreamSender`](stream-sender.md) |
+| Threads, reactor, slots | [`architecture.md`](architecture.md) |
+| The only user today: `iotgt-nvme`'s TCP transport | that repository's [`docs/nvme-tcp.md`](https://github.com/io-target/iotgt-nvme/blob/main/docs/nvme-tcp.md) |
+
+## Index
+
+- [Start here](#start-here)
+  - [Words used in this guide](#words-used-in-this-guide)
+  - [The two ways bytes reach the transport](#the-two-ways-bytes-reach-the-transport)
+- [1. Why it is an object, not a closure](#1-why-it-is-an-object-not-a-closure)
+- [2. Two backing modes](#2-two-backing-modes)
+- [3. Classic mode](#3-classic-mode)
+  - [3.1 `fill` / `consume`](#31-fill--consume)
+  - [3.2 `read_direct_vectored`: large tail into the slot](#32-read_direct_vectored-large-tail-into-the-slot)
+  - [3.3 Safety and cancellation](#33-safety-and-cancellation)
+- [4. Ring mode](#4-ring-mode)
+  - [4.1 The ring (`src/uring/bufring.rs`)](#41-the-ring-srcuringbufringrs)
+  - [4.2 `fill` in ring mode](#42-fill-in-ring-mode)
+  - [4.3 Retaining a payload in place (transport side)](#43-retaining-a-payload-in-place-transport-side)
+- [5. Invariants](#5-invariants)
+- [6. StreamReader vs StreamSender](#6-streamreader-vs-streamsender)
+
+## Start here
+
+### Words used in this guide
+
+| Word | Meaning |
+|------|---------|
+| Window | the received bytes the transport has not processed yet |
+| Scratch buffer | the reader's own receive buffer in classic mode |
+| Classic mode | one scratch buffer, one receive per refill |
+| Ring mode | the kernel picks the buffer from a ring the connection provides |
+| Provided-buffer ring | a set of buffers handed to the kernel in advance (`BufRing`) |
+| Sub-buffer, `bid` | one buffer of the ring, and its id |
+| Multishot receive | one submitted operation that completes many times |
+| Direct tail | the rest of a large payload, received straight into caller memory (typically the slot's segments) |
+| iovec | one (pointer, length) piece of a scatter receive |
+
+### The two ways bytes reach the transport
+
+```mermaid
 ---
+config:
+  layout: dagre
+---
+flowchart LR
+    sock["socket"] --> r["StreamReader"]
+    r -- "fill(): window of bytes" --> t["transport's<br/>recv state machine"]
+    t -- "consume(n)" --> r
+    t -- "read_direct_vectored(iovecs)" --> r
+    r -- "bytes straight into caller memory<br/>(classic mode only)" --> mem["caller memory<br/>(typically slot segments)"]
+```
 
 ## 1. Why it is an object, not a closure
 
-Send is **push**: drain work, stage, ship. The harness drives the loop
-and calls a staging closure.
+| Direction | Shape | Who drives the loop |
+|-----------|-------|---------------------|
+| Send | **push**: drain work, stage, ship | the harness; it calls a staging closure |
+| Receive | **pull**: read bytes, decode a header, then branch (payload, digest, ask the host for data, wait for a free tag) | the transport, because those branches are protocol decisions |
 
-Recv is **pull**: read bytes, decode a header, then branch (payload,
-digest, ask the host for data, wait for a free tag). Those branches are protocol
-decisions, so the transport must drive the loop. The shared part is
-therefore a byte source that the transport pulls from.
-
-```text
-  socket --> StreamReader --> window (&[u8]) --> recv state machine
-             . fill/consume                      [the transport]
-             . read_direct_vectored <-- iovecs --  header decode,
-               (large tail into slot segments)     digests, dispatch
-```
+So the shared part of the receive path is a byte source that the
+transport pulls from.
 
 The reader uses only `iotgt::uring` (`ops::recv`, `ops::recvmsg_raw`,
 `ops::recv_multi`, `BufRing`). It uses nothing from `iotgt::engine`.
-
----
 
 ## 2. Two backing modes
 
@@ -65,8 +111,6 @@ Shared API:
 The reader never closes `fd`. The connection's `OwnedFd` is the only
 owner and drops last, so in-flight ops are orphaned safely.
 
----
-
 ## 3. Classic mode
 
 ### 3.1 `fill` / `consume`
@@ -90,10 +134,11 @@ struct ClassicMode {
   consume(k): pos += k      (next fill returns the rest, no syscall)
 ```
 
-`buf` is an `Option` because `ops::recv` is an owned-buffer op: the
-buffer moves into the op and comes back on completion. A header or
-payload split across two recvs is handled by the transport's own state.
-The reader just returns the next window.
+- **Why `buf` is an `Option`.** `ops::recv` is an owned-buffer
+  operation: the buffer moves into it and comes back on completion.
+- **Split messages.** A header or payload split across two receives is
+  handled by the transport's own state. The reader just returns the
+  next window.
 
 ### 3.2 `read_direct_vectored`: large tail into the slot
 
@@ -120,13 +165,13 @@ pub async unsafe fn read_direct_vectored(
   return done
 ```
 
-One scatter `recvmsg` fills all segments, contiguous or scattered.
-`MSG_WAITALL` makes one completion the normal case. The loop only
-resumes a short (non-zero) return at the right place, and reports EOF
-as a short total. `iovs` is left advanced past the received bytes.
-
-The reader computes no digest. The caller does the CRC after the
-segments are full.
+- One scatter `recvmsg` fills all segments, contiguous or scattered.
+- `MSG_WAITALL` makes one completion the normal case. The loop only
+  resumes a short (non-zero) return at the right place.
+- EOF is reported as a short total.
+- `iovs` is left advanced past the received bytes.
+- The reader computes no digest. The caller does the CRC after the
+  segments are full.
 
 ### 3.3 Safety and cancellation
 
@@ -137,8 +182,6 @@ segments are full.
 
 The reader keeps no op across calls, so it has no `Drop` tripwire
 (unlike `StreamSender`, which keeps ZC notifs between turns).
-
----
 
 ## 4. Ring mode
 
@@ -186,31 +229,33 @@ Buffer bookkeeping:
         None: return EOF
 ```
 
-`armed_gen` is taken when the op is armed, not when it parks. The
-kernel can fill both buffers and queue `ENOBUFS` before userspace
-drains the earlier CQEs and re-provides those buffers. Comparing with
-the arm-time generation sees those re-provides and re-arms at once,
-instead of parking forever.
+Two details of the `ENOBUFS` path:
 
-Parking on `ENOBUFS`, instead of re-arming at once, avoids a busy loop
-that would starve the slot tasks whose writes give buffers back.
+- **`armed_gen` is taken when the operation is armed, not when it
+  parks.** The kernel can fill both buffers and queue `ENOBUFS` before
+  userspace drains the earlier CQEs and re-provides those buffers.
+  Comparing with the arm-time generation sees those re-provides and
+  re-arms at once, instead of parking forever.
+- **Why park at all.** Re-arming at once would be a busy loop. It would
+  starve the slot tasks whose writes give buffers back.
 
 ### 4.3 Retaining a payload in place (transport side)
 
 In ring mode a transport can keep a write payload where the kernel put
-it. When the whole payload lies in the current sub-buffer from its
-start, the transport calls `ring.borrow(bid)` and gives the slot
-`SlotData::ring(..)` pointing into the ring: no copy, only the digest
-(if any). Otherwise it copies from the window into the slot's leased
-buffer. Which payloads qualify is the transport's rule (`iotgt-nvme`:
+it.
+
+| Case | What the transport does |
+|------|-------------------------|
+| The whole payload lies in the current sub-buffer, from its start | calls `ring.borrow(bid)` and gives the slot `SlotData::ring(..)` pointing into the ring. No copy; only the digest, if any |
+| Otherwise | copies from the window into the slot's leased buffer |
+
+Which payloads qualify is the transport's rule (`iotgt-nvme`:
 `try_retain_payload`, in that repository's
 [`docs/nvme-tcp.md`](https://github.com/io-target/iotgt-nvme/blob/main/docs/nvme-tcp.md)).
 
-The borrow is released when the slot's data drops at `release_tag`
-(through the `RingProvider` handle, so `iotgt::engine` does not depend
-on `iotgt::uring`).
-
----
+The borrow is released when the slot's data drops at `release_tag`. It
+goes through the `RingProvider` handle, so `iotgt::engine` does not
+depend on `iotgt::uring`.
 
 ## 5. Invariants
 
@@ -231,8 +276,6 @@ on `iotgt::uring`).
    not from reader state.
 7. **A ring buffer is never re-provided while borrowed** (checked by a
    `debug_assert` in `kernel_provide`).
-
----
 
 ## 6. StreamReader vs StreamSender
 
