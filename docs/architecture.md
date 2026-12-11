@@ -399,9 +399,18 @@ QP/CQ sizing, the queue pipeline) is in its
 | `topology()` | physical block, io_min, io_opt, discard granularity, for the protocol to report to hosts |
 | `read`, `write` | one buffer |
 | `read_segs`, `write_segs` (`unsafe fn`: caller guarantees buffer validity until completion or teardown quiesce) | vectored over pool segments; `buf_index` selects `_FIXED` ops. Default: one op per segment |
-| `flush`, `discard`, `write_zeroes` | as named |
+| `flush`, `discard`, `write_zeroes` | as named; `discard` defaults to an accepted no-op |
 
-Backends (`AnyBackend`): `Null`, `Memory` (tests), `File` (regular
+The trait is open: nothing in `engine`, `queue` or `harness` names a
+backend type, and the frontend owns its backends and calls them from its
+slot tasks. Because the IO methods return `impl Future`, the trait is not
+dyn-compatible, so stores of different kinds are dispatched through a
+closed enum. `AnyBackend` is that enum for the built-in kinds, and what
+`control::server::build_backend` returns. A frontend with a backend of its
+own wraps `AnyBackend` in an enum of its own and forwards every method,
+the defaulted ones included (`examples/custom_backend.rs`).
+
+Built-in backends (`AnyBackend`): `Null`, `Memory` (tests), `File` (regular
 files and block devices, one implementation). All disk ops run on the
 owning queue thread's ring. `File` details:
 

@@ -1,11 +1,19 @@
-//! Storage backends implementing [`crate::engine::Backend`].
+//! The built-in storage backends, each an ordinary implementation of
+//! [`crate::engine::Backend`]:
 //!
-//! `NullBackend` (discard writes, zero reads), `MemoryBackend`
-//! (RAM-backed, for tests and protocol bring-up); `FileBackend`
-//! (O_DIRECT) and `BlockBackend` arrive with the backend milestone.
-//! [`AnyBackend`] is the closed enum the binary instantiates the
-//! engine with: dispatch stays monomorphized (no per-IO boxing)
-//! while namespaces stay heterogeneous.
+//! - [`NullBackend`]: discards writes, reads zeroes.
+//! - [`MemoryBackend`]: RAM-backed, for tests and protocol bring-up.
+//! - [`FileBackend`]: a regular file or a block device, with vectored IO
+//!   through the queue thread's io_uring; O_DIRECT when the store's
+//!   alignment allows it, buffered otherwise.
+//!
+//! [`AnyBackend`] is the closed enum over them, and what the control
+//! plane's backend selection builds (`control::server::build_backend`,
+//! feature `control`). Dispatch through it stays monomorphized (no per-IO
+//! boxing) while a frontend's namespaces mix kinds. It has no variant for
+//! a backend the frontend defines itself: such a frontend wraps
+//! `AnyBackend` in an enum of its own, as `examples/custom_backend.rs`
+//! shows.
 
 mod file;
 mod memory;

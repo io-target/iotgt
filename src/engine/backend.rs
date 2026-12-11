@@ -1,11 +1,22 @@
 //! The storage backend abstraction.
 //!
-//! Backends know nothing about NVMe: they expose block-addressed
-//! read/write/flush/discard/write-zeroes on a fixed-geometry device.
-//! The engine is generic over one `Backend` implementation; the binary
-//! instantiates it with the `backend` module's `AnyBackend` enum, keeping
-//! dispatch monomorphized (no per-IO boxing) while allowing heterogeneous
-//! namespaces.
+//! A backend knows nothing about the wire protocol: it exposes
+//! block-addressed read/write/flush/discard/write-zeroes on a
+//! fixed-geometry device, and reports failures as a [`BackendError`] that
+//! the frontend maps to its own status codes.
+//!
+//! The trait is open. The `backend` module's null, memory and file
+//! backends are ordinary implementations of it, and a frontend may add its
+//! own (`examples/custom_backend.rs`). Nothing in the engine, the queue or
+//! the harness names a backend type: the frontend owns its backends and
+//! calls them from its slot tasks.
+//!
+//! The IO methods return `impl Future`, so the trait is deliberately not
+//! dyn-compatible: an IO through it boxes nothing. A frontend serving
+//! several kinds of store dispatches through a closed enum instead. The
+//! `backend` module's `AnyBackend` is that enum for the built-in kinds; a
+//! frontend with a backend of its own wraps `AnyBackend` in an enum of
+//! its own.
 
 use crate::engine::pool::Seg;
 
@@ -18,7 +29,8 @@ pub struct LbaRange {
     pub nlb: u32,
 }
 
-/// Backend failure, mapped to NVMe status by the dispatcher.
+/// Backend failure. The frontend maps it to its protocol's status (an
+/// NVMe status code, an errno, …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendError {
     /// Access beyond end of device.
@@ -32,11 +44,12 @@ pub enum BackendError {
 }
 
 /// A store's IO topology beneath the logical block, in bytes (0 = unknown
-/// / not applicable). Identify Namespace forwards it to the host as the
-/// atomic and optimal-performance hints (NAWUN/NAWUPF, NPWG/NPWA,
-/// NPDG/NPDA, NOWS) the way `nvmet_bdev_set_limits` does, so a 512e drive's
-/// 4 KiB physical block reaches the host's `physical_block_size`/`io_min`
-/// instead of the host assuming physical == logical. Only block devices
+/// / not applicable), for the frontend to pass on to hosts as atomic-write
+/// and optimal-IO hints. `iotgt-nvme`'s Identify Namespace, for one, fills
+/// NAWUN/NAWUPF, NPWG/NPWA, NPDG/NPDA and NOWS from it the way
+/// `nvmet_bdev_set_limits` does, so a 512e drive's 4 KiB physical block
+/// reaches the host's `physical_block_size`/`io_min` instead of the host
+/// assuming physical == logical. Only block devices
 /// report one; files and memory leave it default, as nvmet's file backend
 /// leaves the fields zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,10 +66,20 @@ pub struct Topology {
 
 /// Block storage provider for one namespace.
 ///
-/// All methods take `&self`: backends are shared by every queue thread's
-/// namespace map (each thread holds its own handle; implementations must
-/// be `Send + Sync` and internally either lock-free or thread-local).
-/// `async fn` here is not dyn-compatible by design — see module docs.
+/// All methods take `&self`: one backend is shared by every queue thread
+/// that serves its namespace (each thread holds its own handle), so
+/// implementations must be `Send + Sync` and internally either lock-free
+/// or thread-local.
+///
+/// An implementation supplies the geometry ([`Self::block_shift`],
+/// [`Self::nr_blocks`]) and [`Self::read`], [`Self::write`],
+/// [`Self::flush`] and [`Self::write_zeroes`]. The rest have defaults:
+/// [`Self::topology`] reports none, [`Self::discard`] accepts the hint and
+/// does nothing, [`Self::check_range`] bounds-checks against
+/// [`Self::nr_blocks`], and [`Self::read_segs`] / [`Self::write_segs`]
+/// issue one [`Self::read`] / [`Self::write`] per segment (override those
+/// two for vectored or fixed-buffer IO). The IO methods return
+/// `impl Future`, so the trait is not dyn-compatible; see the module docs.
 pub trait Backend: Send + Sync + 'static {
     /// log2 of the logical block size (9 = 512B, 12 = 4K).
     fn block_shift(&self) -> u8;

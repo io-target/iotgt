@@ -64,6 +64,12 @@ os_socketaddr = { version = "0.2", optional = true }
 iotgt = { path = ".", default-features = false, features = ["test-helpers"] }
 tempfile = "3"
 
+# Also built as a test harness, so plain `cargo test` runs its checks;
+# `cargo run --example custom_backend` runs its `main` as usual.
+[[example]]
+name = "custom_backend"
+test = true
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"

@@ -16,7 +16,9 @@ what a storage frontend (a block protocol over TCP or RDMA) composes:
   and recv byte source (`StreamReader`) for stream transports.
 - **queue** — the queue lifetime `Queue<C, W>`: install, one task per
   command slot, drain-or-leak teardown.
-- **backend** — null, memory and file / block-device backends.
+- **backend** — null, memory and file / block-device backends; a
+  frontend can add its own by implementing `Backend`
+  ([`examples/custom_backend.rs`](examples/custom_backend.rs)).
 - **control** — a Unix-socket JSON control server; protocols register
   their own ops.
 - **harness** — the queue-thread pool, connection routing, stats and
