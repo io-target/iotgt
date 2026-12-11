@@ -159,7 +159,10 @@ impl GatherBatch {
         self.arena_used += len;
         // SAFETY: `start <= arena_len`; the pointer is within the arena.
         let ptr = unsafe { self.arena_ptr.add(start) };
-        self.push_raw(ptr, len);
+        // SAFETY: the range is this batch's own arena, which lives as long
+        // as the batch: a heap arena from `new`, or a pool region that
+        // `from_pool_arena`'s contract keeps valid and inside `buf_index`.
+        unsafe { self.push_raw(ptr, len) };
     }
 
     /// The fixed-buffer index covering this batch's arena and (by
@@ -184,8 +187,17 @@ impl GatherBatch {
     /// Append a wire chunk; merges with the previous entry when
     /// byte-contiguous (consecutive arena pieces collapse, so pure
     /// header batches degenerate to a single entry).
+    ///
+    /// # Safety
+    ///
+    /// The kernel reads `ptr..ptr + len` when this batch is sent, which
+    /// can be long after this call returns. That range must stay valid
+    /// for reads until every send of this batch has completed, including
+    /// its zero-copy notifications. If the batch has a fixed-buffer index
+    /// ([`Self::buf_index`]), the range must also lie inside that
+    /// registered buffer.
     #[inline]
-    pub fn push_raw(&mut self, ptr: *const u8, len: usize) {
+    pub unsafe fn push_raw(&mut self, ptr: *const u8, len: usize) {
         if len == 0 {
             return;
         }
@@ -270,7 +282,9 @@ mod tests {
         b.arena_tail()[..8].copy_from_slice(b"01234567");
         b.push_arena(8);
         let payload = [9u8; 16];
-        b.push_raw(payload.as_ptr(), 16);
+        // SAFETY: this batch is never sent, so nothing reads `payload`
+        // through the recorded pointer.
+        unsafe { b.push_raw(payload.as_ptr(), 16) };
         assert_eq!(b.iovs.len(), 2);
 
         assert!(!b.advance(8 + 4)); // header + 4 payload bytes sent
@@ -287,8 +301,12 @@ mod tests {
         let mut b = GatherBatch::new(4096, 8);
         let a_data: Box<[u8]> = vec![1u8, 2, 3, 4].into_boxed_slice();
         let b_data: Box<[u8]> = vec![5u8, 6, 7].into_boxed_slice();
-        b.push_raw(a_data.as_ptr(), 4);
-        b.push_raw(b_data.as_ptr(), 3);
+        // SAFETY: this batch is never sent, so nothing reads either buffer
+        // through the recorded pointers.
+        unsafe {
+            b.push_raw(a_data.as_ptr(), 4);
+            b.push_raw(b_data.as_ptr(), 3);
+        }
         assert_eq!(b.iovs.len(), 2);
 
         assert!(!b.advance(5)); // all of a + 1 byte of b

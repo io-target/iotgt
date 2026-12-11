@@ -43,3 +43,19 @@ pub mod queue;
 pub mod rdma;
 pub mod stream;
 pub mod uring;
+
+/// Compile-fail checks on the shape of the public API. The module exists
+/// only while rustdoc collects doctests, so `cargo test` runs these and
+/// nothing else sees them. Each block must fail with exactly its error
+/// code.
+///
+/// `GatherBatch::push_raw` is `unsafe`: the kernel reads the pointer it
+/// records when the batch is sent.
+///
+/// ```compile_fail,E0133
+/// let mut batch = iotgt::uring::sendbatch::GatherBatch::new(4096, 8);
+/// let data = [0u8; 4];
+/// batch.push_raw(data.as_ptr(), data.len());
+/// ```
+#[cfg(doctest)]
+mod api_shape {}

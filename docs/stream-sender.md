@@ -173,7 +173,7 @@ short-send cursor. No tags, no async.
 | `new(arena_bytes, iov_cap)` | Heap arena (at least 4 KiB) |
 | `from_pool_arena(ptr, len, buf_index, iov_cap)` | `unsafe`: arena borrowed from the registered pool |
 | `arena_tail()` / `push_arena(n)` | Encode a header at the tail, then publish `n` bytes as an iovec |
-| `push_raw(ptr, n)` | Add a payload reference in place. Merges with the previous iovec if byte-contiguous |
+| `push_raw(ptr, n)` | `unsafe`: add a payload reference in place; the bytes must stay valid until the batch's send and its notifications complete. Merges with the previous iovec if byte-contiguous |
 | `note_payload(bytes)` | Count one payload item (feeds `avg_payload`) |
 | `payload_bytes()`, `avg_payload()` | Totals for the copy/ZC choice and the gather cap |
 | `fits(arena_need, iovs_need)` | Room for one more worst-case item? |
