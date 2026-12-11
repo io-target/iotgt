@@ -8,3 +8,5 @@ flamegraph*.svg
 /testing/common/data/
 # Understand-Anything knowledge graph (local analysis output).
 /.ua/
+# CodeGraph index (local analysis output).
+/.codegraph/
