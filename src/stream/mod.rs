@@ -26,7 +26,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use crate::engine::slotq::{SendList, SlotArray};
-use crate::uring::ops;
+use crate::uring::ops::{self, SharedFd};
 use crate::uring::sendbatch::GatherBatch;
 
 mod reader;
@@ -293,13 +293,14 @@ impl StreamSender {
     /// Run the send loop to completion. `stage` packs ONE work item's
     /// headers into the [`GatherBatch`] and returns its tag-release
     /// class; the harness pulls work from `work`, releases tags on
-    /// `slots`, and ships on `fd`. Every exit path — orderly close
+    /// `slots`, and ships on `fd`, which each send op keeps open until its
+    /// terminal CQE. Every exit path — orderly close
     /// (`SendList::close`), send error, or `WriteZero` — drains all
     /// outstanding ZC notifications before returning, so the caller can
     /// free queue memory immediately after joining the send task.
     pub async fn run<C, W, F>(
         &mut self,
-        fd: i32,
+        fd: &SharedFd,
         send_zc: bool,
         slots: &SlotArray<C>,
         work: &SendList<W>,
@@ -333,7 +334,7 @@ impl StreamSender {
     /// short send), then `retire`s to release tags and classify.
     async fn send_batches<C, W, F>(
         &mut self,
-        fd: i32,
+        fd: &SharedFd,
         send_zc: bool,
         slots: &SlotArray<C>,
         work: &SendList<W>,
@@ -544,7 +545,7 @@ where
 /// so nothing else can interleave on the wire (ordering). The re-issue
 /// stays ZC: the batch's pages are pinned regardless.
 async fn ship_batch(
-    fd: i32,
+    fd: &SharedFd,
     batch: &mut GatherSendBatch,
     zc: bool,
     zc_fallbacks: &mut u64,

@@ -346,7 +346,23 @@ Each queue thread runs a `QueueRuntime`:
 | Parking | no `io_uring_enter` while tasks run. When idle: reap, run transport park-probes (RDMA CQ drain), then `submit_and_wait(1)` with a 1 s safety timeout. So: one syscall per idle → busy change, none under full load |
 | Poll mode | a transport can make the park hook spin instead of sleep (`iotgt-nvme`'s RDMA `--poll`) |
 | Timers | `IORING_OP_TIMEOUT` futures. The control thread uses Tokio time |
-| Cancellation | the **slab entry** owns kernel-visible memory, not the future. A dropped future marks its entry orphaned. The reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the final CQE. Test: `tests/uring_drop_stress.rs` |
+| Cancellation | the **slab entry** owns kernel-visible memory, not the future, and holds a `SharedFd` clone of the socket or eventfd it names: a socket op takes `&SharedFd`, so its fd cannot close, and its number cannot be reused, before the final CQE. A dropped future marks its entry orphaned. The reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the final CQE. Disk ops take a `BackendFd` instead and are `unsafe`: the backend keeps its file open. Test: `tests/uring_drop_stress.rs` |
+
+**Runtime cost of holding the fd.** The `SharedFd` clone in the slab
+entry is not free. Every socket op now does a reference-count increment
+when it is built and a decrement when its entry is freed (non-atomic,
+so the IO path still has no atomic read-modify-write), plus one extra
+load to read the fd number. Every slab entry, disk ops' included, grows
+by 16 bytes, from 88 to 104. Measured on a 5.4 GHz P-core in December
+2026, against the raw-fd version this replaced:
+
+| Workload | Change |
+|---|---|
+| A send + recv loop on a socketpair: nothing but socket ops, the worst case | +23 to +47 user instructions per op; user cycles flat; wall time about +1% |
+| iotgt-nvme over TCP loopback, 4 KiB random read, 2 connections × QD 32, about 616k IOPS | +41 user instructions per IO (+0.9%); IOPS, p99 latency and CPU time per IO unchanged within noise (±0.3%) |
+
+The mailbox doorbell and the CM event channel use the `Arc`-shared
+form, an atomic increment per wait, on the control path only.
 
 Alternatives that were rejected:
 

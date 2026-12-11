@@ -6,6 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+use iotgt::uring::ops::SharedFd;
 use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 #[test]
@@ -39,15 +40,15 @@ fn reactor_counts_sqes_cqes_and_parks() {
 fn send_and_recv_sqes_count_separately() {
     // A connected socket pair: one send op, one recv op, on the reactor.
     let (a, b) = UnixStream::pair().expect("socketpair");
-    let (fa, fb) = (a.as_raw_fd(), b.as_raw_fd());
+    let (fa, fb) = (SharedFd::new(a), SharedFd::new(b));
     let rt = QueueRuntime::new(RingConfig::default()).expect("runtime");
     rt.block_on(async {
         let before = rt.reactor().stats();
-        let (res, _) = ops::send(fa, vec![1u8, 2, 3].into_boxed_slice())
+        let (res, _) = ops::send(&fa, vec![1u8, 2, 3].into_boxed_slice())
             .expect("send op")
             .await;
         assert_eq!(res.expect("send ok"), 3);
-        let (res, buf) = ops::recv(fb, vec![0u8; 3].into_boxed_slice())
+        let (res, buf) = ops::recv(&fb, vec![0u8; 3].into_boxed_slice())
             .expect("recv op")
             .await;
         assert_eq!(res.expect("recv ok"), 3);
@@ -61,7 +62,7 @@ fn send_and_recv_sqes_count_separately() {
         assert_eq!(after.read_sqes, before.read_sqes, "read: {after:?}");
         assert_eq!(after.write_sqes, before.write_sqes, "write: {after:?}");
     });
-    drop((a, b));
+    drop((fa, fb));
 }
 
 #[test]

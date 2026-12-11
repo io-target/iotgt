@@ -313,7 +313,7 @@ stateDiagram-v2
 
 ```rust
 pub async fn run<C: Copy, W, F>(
-    &mut self, fd: i32, send_zc: bool,
+    &mut self, fd: &SharedFd, send_zc: bool,
     slots: &SlotArray<C>, work: &SendList<W>, mut stage: F,
 ) -> io::Result<()>
 where F: FnMut(&mut GatherBatch, &W) -> Staged

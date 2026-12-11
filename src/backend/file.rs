@@ -30,7 +30,7 @@
 //! DONTCACHE).
 
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -334,11 +334,17 @@ impl FileBackend {
     /// The op target for this backend's fd: a registered fixed-file index when
     /// the reactor accepted one (skips the kernel's per-IO fd lookup), else the
     /// raw fd. Best-effort and per-thread, mirroring the fixed-buffer fallback.
+    ///
+    /// It meets [`ops::BackendFd`]'s contract for any op this backend issues:
+    /// `self.fd` stays open while `self` lives, and a backend future runs in
+    /// a slot task whose queue quiesces (`executing == 0`) or leaks itself,
+    /// with the backend it holds, before an op could outlive the backend
+    /// (the same argument as `rwv`'s buffers). A `Fixed` index is this
+    /// thread's registration of that same fd.
     fn backend_fd(&self) -> ops::BackendFd {
-        let fd = self.fd.as_raw_fd();
-        match crate::uring::fixed_file_index(fd) {
+        match crate::uring::fixed_file_index(self.fd.as_fd()) {
             Some(idx) => ops::BackendFd::Fixed(idx),
-            None => ops::BackendFd::Raw(fd),
+            None => ops::BackendFd::Raw(self.fd.as_raw_fd()),
         }
     }
 
@@ -384,6 +390,8 @@ impl FileBackend {
             // freed. For the fixed variants the buffers additionally fall
             // within the registered arena `buf_index`, whose index is
             // released only by the `FixedBuffer` guard after the drain.
+            // `file` came from `backend_fd`, which meets `BackendFd`'s
+            // contract (see there).
             let res = unsafe {
                 match (write, buf_index) {
                     (true, Some(bi)) => ops::writev_fixed_at_raw(file, ptr, cnt, off, bi, flags),
@@ -479,7 +487,8 @@ impl Backend for FileBackend {
     }
 
     async fn flush(&self) -> Result<(), BackendError> {
-        ops::fsync(self.backend_fd(), true)
+        // SAFETY: `backend_fd` meets `BackendFd`'s contract (see there).
+        unsafe { ops::fsync(self.backend_fd(), true) }
             .map_err(|e| BackendError::Io(e.raw_os_error().unwrap_or(libc::EIO)))?
             .await
             .map(|_| ())
@@ -500,9 +509,11 @@ impl Backend for FileBackend {
             let op = match self.kind {
                 Kind::Regular => {
                     let mode = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
-                    ops::fallocate(self.backend_fd(), mode, off, len)
+                    // SAFETY: `backend_fd` meets `BackendFd`'s contract (see there).
+                    unsafe { ops::fallocate(self.backend_fd(), mode, off, len) }
                 }
-                Kind::Block => ops::block_discard(self.backend_fd(), off, len),
+                // SAFETY: as above.
+                Kind::Block => unsafe { ops::block_discard(self.backend_fd(), off, len) },
             }
             .map_err(|e| BackendError::Io(e.raw_os_error().unwrap_or(libc::EIO)))?;
             match op.await {
@@ -531,8 +542,10 @@ impl Backend for FileBackend {
             ],
         };
         for &mode in modes {
-            let op = ops::fallocate(self.backend_fd(), mode, self.offset(range.slba), len)
-                .map_err(|e| BackendError::Io(e.raw_os_error().unwrap_or(libc::EIO)))?;
+            // SAFETY: `backend_fd` meets `BackendFd`'s contract (see there).
+            let op =
+                unsafe { ops::fallocate(self.backend_fd(), mode, self.offset(range.slba), len) }
+                    .map_err(|e| BackendError::Io(e.raw_os_error().unwrap_or(libc::EIO)))?;
             match op.await {
                 Ok(_) => return Ok(()),
                 Err(e) if fallocate_mode_unsupported(e.raw_os_error()) => {}
@@ -546,7 +559,7 @@ impl Backend for FileBackend {
         while remaining > 0 {
             let want = u32::try_from(remaining.min(chunk.len() as u64)).expect("chunk-bounded");
             // SAFETY: chunk is alive across the await; read-only for the
-            // kernel.
+            // kernel. `backend_fd` meets `BackendFd`'s contract (see there).
             let n = unsafe { ops::write_at_raw(self.backend_fd(), chunk.as_ptr(), want, off) }
                 .map_err(|e| BackendError::Io(e.raw_os_error().unwrap_or(libc::EIO)))?
                 .await

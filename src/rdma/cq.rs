@@ -13,11 +13,13 @@
 //! A channel shared across CQs would need per-event cq dispatch.
 
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr;
 
 use rdma_mummy_sys::{ibv_ack_cq_events, ibv_cq, ibv_get_cq_event, ibv_req_notify_cq};
 use sideway::ibverbs::completion::{CompletionChannel, CompletionQueue, GenericCompletionQueue};
+
+use crate::uring::ops::SharedFd;
 
 /// The `poll(2)` `POLLIN` mask, for arming a `poll_add` on a completion channel.
 #[inline]
@@ -27,6 +29,26 @@ pub fn pollin() -> u32 {
 
 pub(in crate::rdma) fn err_hup() -> u32 {
     u32::try_from(libc::POLLERR).unwrap_or(0) | u32::try_from(libc::POLLHUP).unwrap_or(0)
+}
+
+/// A [`SharedFd`] on `channel`'s fd, to poll it with
+/// [`poll_add`](crate::uring::ops::poll_add) or
+/// [`poll_add_multi`](crate::uring::ops::poll_add_multi).
+///
+/// It is a `dup(2)` of the channel's fd: the channel closes its own fd when
+/// it is destroyed, while a poll op must keep the fd it names open until its
+/// terminal CQE. The duplicate shares the channel's open file, so it reports
+/// the same readiness. A reap loop takes one per queue for its multishot
+/// poll.
+///
+/// # Errors
+///
+/// The `dup(2)` error (for example `EMFILE`).
+pub fn channel_fd(channel: &CompletionChannel) -> io::Result<SharedFd> {
+    // SAFETY: the channel's fd is open while `channel` is borrowed, which
+    // spans this call.
+    let fd = unsafe { BorrowedFd::borrow_raw(channel.as_raw_fd()) };
+    Ok(SharedFd::new(fd.try_clone_to_owned()?))
 }
 
 /// Arm `cq` so the next completion posts an event on its completion channel.
@@ -85,8 +107,13 @@ pub fn drain_events(channel: &CompletionChannel, cq: &GenericCompletionQueue) ->
 /// completion arriving mid-drain re-signals the channel, so no wakeup is lost.
 /// The caller must [`arm`] once before the first call, and [`drain_events`] at
 /// teardown to clear any trailing event.
+///
+/// Each call polls a fresh [`channel_fd`] duplicate, a `dup(2)` and a small
+/// allocation, so this suits bootstrap waits; a reap loop keeps one
+/// multishot poll armed instead.
 pub async fn wait(channel: &CompletionChannel, cq: &GenericCompletionQueue) -> io::Result<()> {
-    let revents = crate::uring::ops::poll_add(channel.as_raw_fd(), pollin())?.await?;
+    let fd = channel_fd(channel)?;
+    let revents = crate::uring::ops::poll_add(&fd, pollin())?.await?;
     consume(revents, channel, cq)
 }
 

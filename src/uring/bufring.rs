@@ -548,7 +548,8 @@ mod tests {
             assert_eq!(ring.nbufs(), 2);
             send_all(&b, b"hello buf_ring");
 
-            let mut op = ops::recv_multi(a.as_raw_fd(), ring.bgid()).unwrap();
+            let a = ops::SharedFd::new(a);
+            let mut op = ops::recv_multi(&a, ring.bgid()).unwrap();
             let chunk = op.next().await.unwrap().unwrap();
             assert_eq!(chunk.len, 14);
             assert!(chunk.more, "multishot should stay armed");
@@ -585,7 +586,8 @@ mod tests {
             assert_eq!(n, 2);
             let full = vec![0xCDu8; ring.buf_size() as usize];
 
-            let mut op = ops::recv_multi(a.as_raw_fd(), ring.bgid()).unwrap();
+            let a = ops::SharedFd::new(a);
+            let mut op = ops::recv_multi(&a, ring.bgid()).unwrap();
             // Consume one buffer per datagram without recycling, draining
             // the group exactly.
             let mut held = Vec::new();
@@ -618,7 +620,7 @@ mod tests {
             let mut rearmed = full.clone();
             *rearmed.last_mut().unwrap() = 0x42;
             send_all(&b, &rearmed);
-            let mut op2 = ops::recv_multi(a.as_raw_fd(), ring.bgid()).unwrap();
+            let mut op2 = ops::recv_multi(&a, ring.bgid()).unwrap();
             loop {
                 let chunk = op2.next().await.unwrap().unwrap();
                 // SAFETY: the kernel filled `chunk.len` bytes of buffer `bid`.
@@ -639,7 +641,8 @@ mod tests {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async move {
             let ring = BufRing::new(5, 256 * 1024).unwrap();
-            let mut op = ops::recv_multi(a.as_raw_fd(), ring.bgid()).unwrap();
+            let a = ops::SharedFd::new(a);
+            let mut op = ops::recv_multi(&a, ring.bgid()).unwrap();
             drop(b); // peer closes → EOF
             assert!(op.next().await.is_none(), "EOF ends the stream");
         });
@@ -779,7 +782,8 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(got as usize, N, "WRITE_FIXED short write");
-            ops::fsync(ops::BackendFd::Raw(fd), false)
+            // SAFETY: `file` stays open (owned by this test) across the await.
+            unsafe { ops::fsync(ops::BackendFd::Raw(fd), false) }
                 .unwrap()
                 .await
                 .unwrap();

@@ -5,8 +5,9 @@
 //!         `nc 127.0.0.1 9999` or a small flood client; the
 //!         io_uring_enter count must stay far below the message count.
 
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 
+use iotgt::uring::ops::SharedFd;
 use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 fn main() -> std::io::Result<()> {
@@ -18,14 +19,15 @@ fn main() -> std::io::Result<()> {
 
     let rt = QueueRuntime::new(RingConfig::default())?;
     rt.block_on(async move {
-        let mut incoming = ops::accept_multi(listener.as_raw_fd())?;
+        let listener = SharedFd::new(listener);
+        let mut incoming = ops::accept_multi(&listener)?;
         while let Some(conn) = incoming.next().await {
             let conn: OwnedFd = conn?;
             tokio::task::spawn_local(async move {
-                let fd = conn.as_raw_fd();
+                let fd = SharedFd::new(conn);
                 let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
                 loop {
-                    let (res, b) = match ops::recv(fd, buf) {
+                    let (res, b) = match ops::recv(&fd, buf) {
                         Ok(op) => op.await,
                         Err(_) => return,
                     };
@@ -36,7 +38,7 @@ fn main() -> std::io::Result<()> {
                     // Echo back exactly n bytes.
                     let chunk = b[..n].to_vec().into_boxed_slice();
                     buf = b;
-                    let (res, _) = match ops::send(fd, chunk) {
+                    let (res, _) = match ops::send(&fd, chunk) {
                         Ok(op) => op.await,
                         Err(_) => return,
                     };

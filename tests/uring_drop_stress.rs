@@ -1,13 +1,15 @@
 //! Cancellation-safety stress: futures dropped at arbitrary points must
-//! never leak slab entries (the reactor reclaims them via terminal CQEs).
+//! never leak slab entries (the reactor reclaims them via terminal CQEs),
+//! and an orphaned op keeps the fd it names open until then.
 
 use std::future::Future;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
+use iotgt::uring::ops::SharedFd;
 use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 const OPS: usize = 1000;
@@ -25,12 +27,12 @@ fn dropped_ops_drain_completely() {
     let reactor = rt.reactor().clone();
 
     rt.block_on(async move {
-        let fd = a.as_raw_fd();
+        let fd = SharedFd::new(a);
         let mut never_polled = Vec::new();
         let mut polled_once = Vec::new();
         for i in 0..OPS {
             let buf = vec![0u8; 16].into_boxed_slice();
-            let op = ops::recv(fd, buf).unwrap();
+            let op = ops::recv(&fd, buf).unwrap();
             if i % 2 == 0 {
                 never_polled.push(op);
             } else {
@@ -74,12 +76,13 @@ fn drop_completed_but_unconsumed_op() {
     let reactor = rt.reactor().clone();
 
     rt.block_on(async move {
+        let (a, b) = (SharedFd::new(a), SharedFd::new(b));
         let buf = vec![0u8; 4].into_boxed_slice();
-        let op = ops::recv(a.as_raw_fd(), buf).unwrap();
+        let op = ops::recv(&a, buf).unwrap();
 
         // Complete it: write 4 bytes from the other end, then give the
         // reactor a chance to reap (the sleep forces a park cycle).
-        let (res, _) = ops::send(b.as_raw_fd(), b"ping".to_vec().into_boxed_slice())
+        let (res, _) = ops::send(&b, b"ping".to_vec().into_boxed_slice())
             .unwrap()
             .await;
         assert_eq!(res.unwrap(), 4);
@@ -90,5 +93,66 @@ fn drop_completed_but_unconsumed_op() {
 
         drop(op); // completed, never consumed
         assert_eq!(reactor.pending_ops(), 0, "completed-unconsumed op leaked");
+    });
+}
+
+/// The `(st_dev, st_ino)` of the file `fd` names, or `None` once `fd` is
+/// closed.
+fn file_id(fd: RawFd) -> Option<(u64, u64)> {
+    // SAFETY: all-zero is a valid `stat`; fstat writes it on success.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid out-pointer; a closed fd fails with EBADF.
+    if unsafe { libc::fstat(fd, &raw mut st) } < 0 {
+        return None;
+    }
+    Some((st.st_dev, st.st_ino))
+}
+
+/// An SQE names its fd by number, and the reactor submits it only when the
+/// thread parks. An op dropped before then, by a caller that then drops its
+/// own handle too, must still find its fd open at submission: if the number
+/// had closed, a new file could take it and the op would read from that
+/// file. The op's slab entry keeps the fd open until the terminal CQE, and
+/// then lets it close.
+#[test]
+fn orphaned_op_keeps_its_fd_open() {
+    let (a, _b) = UnixStream::pair().unwrap();
+    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+    let reactor = rt.reactor().clone();
+
+    rt.block_on(async move {
+        let fd = SharedFd::new(a);
+        let raw = fd.as_raw_fd();
+        let socket = file_id(raw).expect("socket open");
+        // No await between building the op and dropping it: no park has
+        // submitted its SQE.
+        let op = ops::recv(&fd, vec![0u8; 16].into_boxed_slice()).unwrap();
+        drop(op);
+        drop(fd);
+
+        assert_eq!(
+            file_id(raw),
+            Some(socket),
+            "the orphaned op's fd closed before its SQE was submitted"
+        );
+        let probe = std::fs::File::open("/dev/null").unwrap();
+        assert_ne!(
+            probe.as_raw_fd(),
+            raw,
+            "a new file took the in-flight op's fd number"
+        );
+        drop(probe);
+
+        // The cancel's terminal CQE frees the entry, and its clone of the
+        // fd with it. (Another test thread may reuse the number afterwards,
+        // so check the file, not the number.)
+        for _ in 0..500 {
+            if reactor.pending_ops() == 0 {
+                break;
+            }
+            ops::sleep(Duration::from_millis(2)).unwrap().await.unwrap();
+        }
+        assert_eq!(reactor.pending_ops(), 0, "orphaned op never completed");
+        assert_ne!(file_id(raw), Some(socket), "the fd outlived its last op");
     });
 }

@@ -104,7 +104,7 @@ pub fn fixed_buffers_supported() -> bool {
 /// As with [`register_fixed_buffer`], the returned index is valid only on the
 /// reactor that minted it (the calling thread's); reactor handles are `!Send`,
 /// so an index can never reach another thread's ring.
-pub(crate) fn fixed_file_index(fd: std::os::fd::RawFd) -> Option<u16> {
+pub(crate) fn fixed_file_index(fd: std::os::fd::BorrowedFd<'_>) -> Option<u16> {
     reactor::Reactor::current()
         .ok()
         .and_then(|r| r.fixed_file_index(fd))

@@ -27,16 +27,16 @@
 //!   (a later phase) the chunk can be retained zero-copy for write payloads.
 //!
 //! The reader holds no protocol or slot state: it deals in raw byte
-//! windows and a caller-supplied destination pointer only. It never
-//! closes `fd` — the connection's `OwnedFd` stays the sole owner, so the
-//! teardown contract (the fd drops last, orphaning any in-flight op) is
-//! unchanged. Sits in `stream` beside
+//! windows and a caller-supplied destination pointer only. It holds a
+//! [`SharedFd`] clone of the socket, and each recv it issues keeps its own
+//! until its terminal CQE, so the socket closes only after the reader and
+//! every op it left in flight are gone. Sits in `stream` beside
 //! [`StreamSender`](crate::stream::StreamSender), above `uring`.
 
 use std::rc::Rc;
 
 use crate::uring::bufring::BufRing;
-use crate::uring::ops::{self, RecvMultiOp};
+use crate::uring::ops::{self, RecvMultiOp, SharedFd};
 
 /// Classic scratch-buffer backing.
 struct ClassicMode {
@@ -89,7 +89,7 @@ enum Mode {
 /// direct-into-caller-memory path for large payloads. See the module
 /// docs for the protocol/slot boundary and the classic/ring split.
 pub struct StreamReader {
-    fd: i32,
+    fd: SharedFd,
     mode: Mode,
 }
 
@@ -109,8 +109,9 @@ impl std::fmt::Debug for StreamReader {
 impl StreamReader {
     /// Classic reader over `fd` with a `cap`-byte scratch buffer (nvme-tcp
     /// passes 64 KiB). Allocated once; reused for the connection's lifetime.
-    /// Does not take ownership of `fd` and never closes it.
-    pub fn new(fd: i32, cap: usize) -> StreamReader {
+    /// Keeps `fd` (one clone of the connection's socket) open while it
+    /// lives.
+    pub fn new(fd: SharedFd, cap: usize) -> StreamReader {
         StreamReader {
             fd,
             mode: Mode::Classic(ClassicMode {
@@ -122,7 +123,7 @@ impl StreamReader {
     }
 
     /// Ring-backed reader drawing from the connection's own [`BufRing`].
-    pub fn new_ring(fd: i32, ring: Rc<BufRing>) -> StreamReader {
+    pub fn new_ring(fd: SharedFd, ring: Rc<BufRing>) -> StreamReader {
         StreamReader {
             fd,
             mode: Mode::Ring(RingMode {
@@ -162,7 +163,7 @@ impl StreamReader {
     /// with the window lets a zero-copy consumer record an in-place borrow
     /// without a second `&self` query racing the window's `&mut self` borrow.
     pub async fn fill_with_bid(&mut self) -> std::io::Result<(&[u8], Option<u16>)> {
-        let fd = self.fd;
+        let fd = &self.fd;
         match &mut self.mode {
             Mode::Classic(c) => Ok((c.fill(fd).await?, None)),
             Mode::Ring(r) => {
@@ -211,7 +212,7 @@ impl StreamReader {
             matches!(&self.mode, Mode::Classic(c) if c.pos == c.filled),
             "read_direct_vectored requires classic mode with a drained window"
         );
-        let fd = self.fd;
+        let fd = &self.fd;
         let total: usize = iovs.iter().map(|v| v.iov_len).sum();
         let mut done = 0usize;
         let mut idx = 0usize; // first iovec not yet fully filled
@@ -250,7 +251,7 @@ impl StreamReader {
 }
 
 impl ClassicMode {
-    async fn fill(&mut self, fd: i32) -> std::io::Result<&[u8]> {
+    async fn fill(&mut self, fd: &SharedFd) -> std::io::Result<&[u8]> {
         if self.pos == self.filled {
             // Window drained: one recv. `take` moves the buffer into the op;
             // BufOp hands it back on completion (even on error). A *submit*
@@ -273,7 +274,7 @@ impl RingMode {
     /// the buffer backing it. The bid is read before the returned slice is
     /// constructed, so both leave the `&mut self` borrow at once. On EOF the
     /// window is empty and the bid is a placeholder the caller ignores.
-    async fn fill_bid(&mut self, fd: i32) -> std::io::Result<(&[u8], u16)> {
+    async fn fill_bid(&mut self, fd: &SharedFd) -> std::io::Result<(&[u8], u16)> {
         // Bytes still unconsumed in the current chunk: hand them back. The
         // chunk's data lives at `buf(bid) + off[bid]` (the running per-buffer
         // offset under an incremental ring); `cur.pos` is the consumed prefix
@@ -365,7 +366,7 @@ mod tests {
     use crate::uring::bufring::BufRing;
     use crate::uring::{QueueRuntime, RingConfig};
 
-    use super::StreamReader;
+    use super::{SharedFd, StreamReader};
 
     fn socketpair() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
         let mut fds = [0i32; 2];
@@ -417,7 +418,7 @@ mod tests {
             // 256 KiB ring → two 128 KiB buffers.
             let ring: Rc<BufRing> = BufRing::new(9, 256 * 1024).unwrap();
 
-            let mut reader = StreamReader::new_ring(a.as_raw_fd(), ring.clone());
+            let mut reader = StreamReader::new_ring(SharedFd::new(a), ring.clone());
 
             // First fill so we learn which buffer the kernel handed out, and
             // borrow it (a zero-copy write holding it open).
@@ -524,7 +525,7 @@ mod tests {
                 b // hold open until reader has all bytes
             });
             let out = rt.block_on(async move {
-                let mut reader = StreamReader::new(a.as_raw_fd(), 64 * 1024);
+                let mut reader = StreamReader::new(SharedFd::new(a), 64 * 1024);
                 let mut got = Vec::with_capacity(N);
                 while got.len() < N {
                     let win = reader.fill().await.unwrap();
@@ -556,7 +557,7 @@ mod tests {
             });
             let out = rt.block_on(async move {
                 let ring: Rc<BufRing> = BufRing::new(11, 256 * 1024).unwrap();
-                let mut reader = StreamReader::new_ring(a.as_raw_fd(), ring);
+                let mut reader = StreamReader::new_ring(SharedFd::new(a), ring);
                 let mut got = Vec::with_capacity(N);
                 while got.len() < N {
                     let win = reader.fill().await.unwrap();

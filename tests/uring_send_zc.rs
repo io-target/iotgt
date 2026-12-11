@@ -10,15 +10,17 @@ use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::time::Duration;
 
+use iotgt::uring::ops::SharedFd;
 use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
-fn tcp_pair() -> (TcpStream, TcpStream) {
+/// A connected loopback pair, as `(client, server)`.
+fn tcp_pair() -> (SharedFd, SharedFd) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let client = TcpStream::connect(addr).unwrap();
     let (server, _) = listener.accept().unwrap();
     client.set_nodelay(true).unwrap();
-    (client, server)
+    (SharedFd::new(client), SharedFd::new(server))
 }
 
 /// Two-iovec msghdr over caller-owned buffers.
@@ -53,7 +55,7 @@ fn zc_send_two_cqes_and_reassembly() {
         let total = a.len() + b.len();
 
         // SAFETY: msg, iovs, and both buffers outlive the notif await.
-        let mut op = unsafe { ops::sendmsg_zc_raw(client.as_raw_fd(), &raw const msg) }.unwrap();
+        let mut op = unsafe { ops::sendmsg_zc_raw(&client, &raw const msg) }.unwrap();
         let n = op.sent().await.unwrap() as usize;
         assert_eq!(n, total, "32K+4 fits the default loopback sndbuf");
 
@@ -61,7 +63,7 @@ fn zc_send_two_cqes_and_reassembly() {
         let mut got = Vec::new();
         let mut buf = vec![0u8; 8192].into_boxed_slice();
         while got.len() < total {
-            let (res, b2) = ops::recv(server.as_raw_fd(), buf).unwrap().await;
+            let (res, b2) = ops::recv(&server, buf).unwrap().await;
             let r = res.unwrap() as usize;
             assert!(r > 0, "peer closed early");
             got.extend_from_slice(&b2[..r]);
@@ -123,9 +125,7 @@ fn zc_vectored_fixed_buf_send() {
 
         // SAFETY: `iovs` and `arena` outlive the notif await below; both
         // segments lie inside the buffer registered at `idx`.
-        let mut op =
-            unsafe { ops::send_zc_vec_fixed_raw(client.as_raw_fd(), iovs.as_ptr(), 2, idx) }
-                .unwrap();
+        let mut op = unsafe { ops::send_zc_vec_fixed_raw(&client, iovs.as_ptr(), 2, idx) }.unwrap();
         let n = match op.sent().await {
             Ok(n) => n as usize,
             Err(e)
@@ -146,7 +146,7 @@ fn zc_vectored_fixed_buf_send() {
         let mut got = Vec::new();
         let mut buf = vec![0u8; 8192].into_boxed_slice();
         while got.len() < total {
-            let (res, b2) = ops::recv(server.as_raw_fd(), buf).unwrap().await;
+            let (res, b2) = ops::recv(&server, buf).unwrap().await;
             let r = res.unwrap() as usize;
             assert!(r > 0, "peer closed early");
             got.extend_from_slice(&b2[..r]);
@@ -162,7 +162,7 @@ fn zc_vectored_fixed_buf_send() {
 }
 
 /// Shrink a socket's send buffer so a large ZC send must return short.
-fn set_sndbuf(stream: &TcpStream, bytes: i32) {
+fn set_sndbuf(stream: &SharedFd, bytes: i32) {
     // SAFETY: plain setsockopt on a live fd with a local int.
     let rc = unsafe {
         libc::setsockopt(
@@ -194,12 +194,10 @@ fn zc_short_send_multiple_notifs() {
         // Drain the peer concurrently (64K recvs) so the sender makes
         // progress without ever being able to push 1 MiB in one op.
         let reader = tokio::task::spawn_local(async move {
-            let server_fd = server.as_raw_fd();
-            let _server = server; // keep the stream alive in the task
             let mut got = Vec::with_capacity(1 << 20);
             let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
             while got.len() < 1 << 20 {
-                let (res, b) = ops::recv(server_fd, buf).unwrap().await;
+                let (res, b) = ops::recv(&server, buf).unwrap().await;
                 let n = res.unwrap() as usize;
                 assert!(n > 0, "peer closed early");
                 got.extend_from_slice(&b[..n]);
@@ -223,8 +221,7 @@ fn zc_short_send_multiple_notifs() {
             // SAFETY: msg, iov, and payload outlive every notif await
             // below; the iovec is only advanced after the send CQE
             // (the kernel snapshots it at issue).
-            let mut op =
-                unsafe { ops::sendmsg_zc_raw(client.as_raw_fd(), &raw const msg) }.unwrap();
+            let mut op = unsafe { ops::sendmsg_zc_raw(&client, &raw const msg) }.unwrap();
             let res = op.sent().await;
             notifs.push(op.into_notif());
             let n = res.unwrap() as usize;
@@ -265,12 +262,12 @@ fn dropped_zc_notif_reclaims_via_orphan() {
 
         // SAFETY: buffers stay alive until the drain below confirms
         // the terminal CQE has been reaped.
-        let mut op = unsafe { ops::sendmsg_zc_raw(client.as_raw_fd(), &raw const msg) }.unwrap();
+        let mut op = unsafe { ops::sendmsg_zc_raw(&client, &raw const msg) }.unwrap();
         op.sent().await.unwrap();
         drop(op.into_notif()); // orphan: reactor frees on the notif CQE
 
         let sink = vec![0u8; 8192].into_boxed_slice();
-        let (res, _) = ops::recv(server.as_raw_fd(), sink).unwrap().await;
+        let (res, _) = ops::recv(&server, sink).unwrap().await;
         assert!(res.unwrap() > 0);
 
         for _ in 0..500 {
@@ -297,7 +294,7 @@ fn dropped_zc_op_before_result_reclaims() {
         msg.msg_iovlen = 2;
 
         // SAFETY: buffers stay alive until the drain below.
-        let op = unsafe { ops::sendmsg_zc_raw(client.as_raw_fd(), &raw const msg) }.unwrap();
+        let op = unsafe { ops::sendmsg_zc_raw(&client, &raw const msg) }.unwrap();
         drop(op); // never polled
 
         for _ in 0..500 {

@@ -56,11 +56,11 @@
 //!     early error exits between `install` and `start` need no teardown.
 //!     The one exception is a slot left executing by a transport that
 //!     drove `await_command` itself: that queue leaks too.
-//! - **Transports pass the connection's resources as `R`:** `(OwnedFd,
+//! - **Transports pass the connection's resources as `R`:** `(SharedFd,
 //!   ConnPermit)` for TCP, `(RdmaQueue, ConnPermit)` for RDMA. After a leak
 //!   the permit is never returned, so the queue-thread pool never idles
-//!   down: the detached tasks stay alive in their `LocalSet`, and the fd
-//!   number cannot be reused while a leaked task still holds it. The
+//!   down: the detached tasks stay alive in their `LocalSet`, and the
+//!   socket stays open while a leaked task or op still holds a clone. The
 //!   connection also keeps its slot against the target's connection limit
 //!   until the process exits; the transport counts it
 //!   (`crate::engine::permit::leaked_connections`, reported by `GET_STATS`).

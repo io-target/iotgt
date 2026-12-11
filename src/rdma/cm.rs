@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io;
 use std::net::SocketAddr;
-use std::os::fd::RawFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -45,6 +45,7 @@ use sideway::ibverbs::device_context::DeviceContext;
 use sideway::ibverbs::queue_pair::{QueuePair, QueuePairState};
 
 use crate::rdma::cq::{err_hup, pollin};
+use crate::uring::ops::SharedFd;
 
 /// Owns the raw event channel; destroyed after every [`Identifier`] created on it
 /// (each holds an `Arc` of this).
@@ -72,6 +73,11 @@ impl Drop for ChannelInner {
 /// (and one per active connect on the client side).
 pub struct CmChannel {
     inner: Arc<ChannelInner>,
+    /// A `dup(2)` of the channel's fd for the reactor's poll ops: each one
+    /// keeps it open until its terminal CQE (see [`SharedFd`]), while
+    /// librdmacm closes its own fd when the channel is destroyed. It shares
+    /// the channel's open file, so it reports the same readiness.
+    poll_fd: Arc<OwnedFd>,
 }
 
 impl std::fmt::Debug for CmChannel {
@@ -103,12 +109,11 @@ impl CmChannel {
         if rc < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(CmChannel { inner })
-    }
-
-    fn fd(&self) -> RawFd {
-        // SAFETY: the channel is valid for self's lifetime; fd is a plain field.
-        unsafe { self.inner.channel.as_ref().fd }
+        // SAFETY: the channel is valid (`inner` owns it), and its fd is a
+        // plain field, open until the channel is destroyed.
+        let fd = unsafe { BorrowedFd::borrow_raw(channel.as_ref().fd) };
+        let poll_fd = Arc::new(fd.try_clone_to_owned()?);
+        Ok(CmChannel { inner, poll_fd })
     }
 
     /// Create an RC (`RDMA_PS_TCP`) cm_id on this channel.
@@ -166,7 +171,8 @@ impl CmChannel {
             if err.kind() != io::ErrorKind::WouldBlock {
                 return Err(err);
             }
-            let revents = crate::uring::ops::poll_add(self.fd(), pollin())?.await?;
+            let fd = SharedFd::from_arc(Arc::clone(&self.poll_fd));
+            let revents = crate::uring::ops::poll_add(&fd, pollin())?.await?;
             // POLL_ADD always reports POLLERR/POLLHUP; if the channel fd is
             // in error/hangup with no readable event, fail rather than
             // respin (librdmacm normally surfaces problems as events, but

@@ -1,7 +1,8 @@
 //! File read/write/fsync/fallocate through the ring.
 
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 
+use iotgt::uring::ops::SharedFd;
 use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 #[test]
@@ -16,20 +17,22 @@ fn write_fsync_read_roundtrip() {
         .open(&path)
         .unwrap();
     let fd = file.as_raw_fd();
+    let file = SharedFd::new(file);
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
     rt.block_on(async move {
         let data: Box<[u8]> = b"hello iotgt".to_vec().into_boxed_slice();
-        let (res, _) = ops::write_at(fd, data, 0).unwrap().await;
+        let (res, _) = ops::write_at(&file, data, 0).unwrap().await;
         assert_eq!(res.unwrap(), 11);
 
-        ops::fsync(ops::BackendFd::Raw(fd), false)
+        // SAFETY: `file` stays open across the await.
+        unsafe { ops::fsync(ops::BackendFd::Raw(fd), false) }
             .unwrap()
             .await
             .unwrap();
 
         let buf = vec![0u8; 11].into_boxed_slice();
-        let (res, buf) = ops::read_at(fd, buf, 0).unwrap().await;
+        let (res, buf) = ops::read_at(&file, buf, 0).unwrap().await;
         assert_eq!(res.unwrap(), 11);
         assert_eq!(&buf[..], b"hello iotgt");
     });
@@ -201,7 +204,7 @@ fn fixed_file_writev_readv_roundtrip() {
         // Lazily register the fd into the per-thread fixed-file table. When the
         // kernel supports it, registration must succeed; otherwise fall back to
         // the raw fd so the round-trip still exercises the data path.
-        let target = match reactor.fixed_file_index(fd) {
+        let target = match reactor.fixed_file_index(file.as_fd()) {
             Some(idx) => {
                 assert!(
                     iotgt::uring::fixed_files_supported(),
@@ -221,7 +224,7 @@ fn fixed_file_writev_readv_roundtrip() {
         // A second lookup must hit the cache and yield the same target index.
         assert!(
             matches!(
-                (target, reactor.fixed_file_index(fd)),
+                (target, reactor.fixed_file_index(file.as_fd())),
                 (ops::BackendFd::Fixed(a), Some(b)) if a == b
             ) || matches!(target, ops::BackendFd::Raw(_)),
             "fixed-file index not stable across lookups"
@@ -336,21 +339,23 @@ fn fallocate_punch_hole_zeroes() {
         .open(&path)
         .unwrap();
     let fd = file.as_raw_fd();
+    let file = SharedFd::new(file);
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
     rt.block_on(async move {
         let data = vec![0xAAu8; 8192].into_boxed_slice();
-        let (res, _) = ops::write_at(fd, data, 0).unwrap().await;
+        let (res, _) = ops::write_at(&file, data, 0).unwrap().await;
         assert_eq!(res.unwrap(), 8192);
 
         let mode = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
-        ops::fallocate(ops::BackendFd::Raw(fd), mode, 0, 4096)
+        // SAFETY: `file` stays open across the await.
+        unsafe { ops::fallocate(ops::BackendFd::Raw(fd), mode, 0, 4096) }
             .unwrap()
             .await
             .unwrap();
 
         let buf = vec![0xFFu8; 8192].into_boxed_slice();
-        let (res, buf) = ops::read_at(fd, buf, 0).unwrap().await;
+        let (res, buf) = ops::read_at(&file, buf, 0).unwrap().await;
         assert_eq!(res.unwrap(), 8192);
         assert!(buf[..4096].iter().all(|&b| b == 0), "hole not zeroed");
         assert!(buf[4096..].iter().all(|&b| b == 0xAA), "data clobbered");
@@ -377,7 +382,8 @@ fn block_discard_on_regular_file_is_rejected() {
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
     rt.block_on(async move {
-        let err = ops::block_discard(ops::BackendFd::Raw(fd), 0, 4096)
+        // SAFETY: `file` stays open across the await.
+        let err = unsafe { ops::block_discard(ops::BackendFd::Raw(fd), 0, 4096) }
             .unwrap()
             .await
             .expect_err("regular files do not implement uring_cmd");

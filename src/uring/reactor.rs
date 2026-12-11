@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::rc::Rc;
 
 use io_uring::{IoUring, Probe, opcode, squeue, types};
@@ -23,6 +23,7 @@ use slab::Slab;
 
 use crate::uring::cqe::CqeResult;
 use crate::uring::op::{IGNORE_USER_DATA, OpEntry, Resources};
+use crate::uring::ops::SharedFd;
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<Reactor>>> = const { RefCell::new(None) };
@@ -389,18 +390,20 @@ impl Reactor {
 
     /// Reserve a slab entry, build the SQE with its key as `user_data`,
     /// and push it to the SQ ring (flushing with a submit syscall only if
-    /// the ring is full).
+    /// the ring is full). The entry keeps `resources` and `fd` until the
+    /// terminal CQE.
     pub(in crate::uring) fn submit_op(
         &self,
         build: impl FnOnce(u64) -> squeue::Entry,
         resources: Resources,
+        fd: Option<SharedFd>,
         class: SqeClass,
     ) -> io::Result<usize> {
         let key = {
             let mut slab = self.slab.borrow_mut();
             let entry = slab.vacant_entry();
             let key = entry.key();
-            entry.insert(OpEntry::new(resources));
+            entry.insert(OpEntry::new(resources, fd));
             key
         };
         let sqe = build(key as u64);
@@ -718,7 +721,13 @@ impl Reactor {
     /// registrations die when the ring drops at thread teardown — before the
     /// fd is ever closed. The cache lives on the Reactor, so it resets when the
     /// reactor is rebuilt.
-    pub fn fixed_file_index(&self, fd: RawFd) -> Option<u16> {
+    ///
+    /// The cache is keyed by fd number and never invalidated: once `fd` is
+    /// closed, a new file given the same number gets the old file's index,
+    /// and IO through it reaches the old file. Ask only for an fd that stays
+    /// open for this reactor's life.
+    pub fn fixed_file_index(&self, fd: BorrowedFd<'_>) -> Option<u16> {
+        let fd = fd.as_raw_fd();
         if let Some((_, r)) = self
             .file_index_cache
             .borrow()

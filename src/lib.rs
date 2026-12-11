@@ -160,6 +160,42 @@ pub mod uring;
 /// ```compile_fail,E0133
 /// fn f(p: &dyn iotgt::engine::pool::RingProvider) { p.release(0); }
 /// ```
+///
+/// A socket op takes a `SharedFd`, not a raw fd number: its slab entry
+/// keeps a clone, so the fd stays open until the op's terminal CQE.
+///
+/// ```compile_fail,E0308
+/// let _ = iotgt::uring::ops::recv(0, vec![0u8; 8].into_boxed_slice());
+/// ```
+///
+/// ```compile_fail,E0308
+/// fn f(rt: &iotgt::uring::QueueRuntime) -> Option<u16> {
+///     rt.reactor().fixed_file_index(0)
+/// }
+/// ```
+///
+/// A `SharedFd` lives on its queue thread: ops on other threads' rings
+/// cannot hold it.
+///
+/// ```compile_fail,E0277
+/// fn send<T: Send>() {}
+/// send::<iotgt::uring::ops::SharedFd>();
+/// ```
+///
+/// A disk op names a `BackendFd`, which holds no reference, so it is
+/// `unsafe`: the caller keeps the file open until the op completes.
+///
+/// ```compile_fail,E0133
+/// let _ = iotgt::uring::ops::fsync(iotgt::uring::ops::BackendFd::Raw(0), false);
+/// ```
+///
+/// ```compile_fail,E0133
+/// let _ = iotgt::uring::ops::fallocate(iotgt::uring::ops::BackendFd::Raw(0), 0, 0, 0);
+/// ```
+///
+/// ```compile_fail,E0133
+/// let _ = iotgt::uring::ops::block_discard(iotgt::uring::ops::BackendFd::Raw(0), 0, 0);
+/// ```
 #[cfg_attr(
     feature = "control",
     doc = r#"

@@ -10,6 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use iotgt::stream::StreamReader;
+use iotgt::uring::ops::SharedFd;
 use iotgt::uring::{QueueRuntime, RingConfig};
 
 /// Send `bytes` as one `libc::send` syscall on `fd`.
@@ -38,7 +39,7 @@ fn fill_returns_window_then_consume_advances() {
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
     rt.block_on(async move {
-        let mut reader = StreamReader::new(server.as_raw_fd(), 64);
+        let mut reader = StreamReader::new(SharedFd::new(server), 64);
 
         let window = reader.fill().await.unwrap();
         assert_eq!(window, &pattern[..], "first fill returns the whole send");
@@ -49,7 +50,7 @@ fn fill_returns_window_then_consume_advances() {
         assert_eq!(window, &pattern[8..], "fill returns the unconsumed tail");
 
         reader.consume(8);
-        drop(server);
+        drop(reader);
     });
 
     writer.join().unwrap();
@@ -66,10 +67,10 @@ fn fill_empty_on_eof() {
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
     rt.block_on(async move {
-        let mut reader = StreamReader::new(server.as_raw_fd(), 64);
+        let mut reader = StreamReader::new(SharedFd::new(server), 64);
         let window = reader.fill().await.unwrap();
         assert!(window.is_empty(), "fill must report EOF as an empty window");
-        drop(server);
+        drop(reader);
     });
 
     writer.join().unwrap();
@@ -91,7 +92,7 @@ fn fill_refills_after_full_consume() {
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
     rt.block_on(async move {
-        let mut reader = StreamReader::new(server.as_raw_fd(), 64);
+        let mut reader = StreamReader::new(SharedFd::new(server), 64);
 
         let window = reader.fill().await.unwrap();
         assert_eq!(window, b"AAAA", "first window");
@@ -103,7 +104,7 @@ fn fill_refills_after_full_consume() {
         let len = window.len();
         reader.consume(len);
 
-        drop(server);
+        drop(reader);
     });
 
     writer.join().unwrap();
@@ -138,7 +139,7 @@ fn read_direct_vectored_scatters_into_segments() {
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
     rt.block_on(async move {
         // Scratch window untouched by the vectored direct path.
-        let mut reader = StreamReader::new(server.as_raw_fd(), 64);
+        let mut reader = StreamReader::new(SharedFd::new(server), 64);
         // Three separately-allocated, non-adjacent destination segments.
         let mut s0 = vec![0u8; 20 * 1024];
         let mut s1 = vec![0u8; 20 * 1024];
@@ -168,7 +169,7 @@ fn read_direct_vectored_scatters_into_segments() {
         got.extend_from_slice(&s2);
         assert_eq!(got, expected, "scattered segments did not reassemble");
 
-        drop(server);
+        drop(reader);
     });
 
     writer.join().unwrap();
@@ -191,7 +192,7 @@ fn read_direct_vectored_short_on_close() {
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
     rt.block_on(async move {
-        let mut reader = StreamReader::new(server.as_raw_fd(), 64);
+        let mut reader = StreamReader::new(SharedFd::new(server), 64);
         // Two segments; PARTIAL lands entirely in the first.
         let mut s0 = vec![0u8; N / 2];
         let mut s1 = vec![0u8; N / 2];
@@ -219,7 +220,7 @@ fn read_direct_vectored_short_on_close() {
             "wrote past the received prefix"
         );
 
-        drop(server);
+        drop(reader);
     });
 
     writer.join().unwrap();

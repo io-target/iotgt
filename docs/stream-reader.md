@@ -88,7 +88,7 @@ be the only code that moves them.
 ## 2. Two backing modes
 
 ```rust
-pub struct StreamReader { fd: i32, mode: Mode }
+pub struct StreamReader { fd: SharedFd, mode: Mode }
 enum Mode { Classic(ClassicMode), Ring(RingMode) }
 ```
 
@@ -111,8 +111,10 @@ Shared API:
 | `is_ring()`, `ring()` | Mode query; the ring handle in ring mode |
 | `read_direct_vectored(iovs)` | `unsafe`; classic only (3.2) |
 
-The reader never closes `fd`. The connection's `OwnedFd` is the only
-owner and drops last, so in-flight ops are orphaned safely.
+The reader holds a `SharedFd` clone of the socket, and each recv it
+issues keeps one more in its slab entry until the terminal CQE. The
+socket closes when the last clone goes, so a dropped reader can leave
+ops in flight safely.
 
 ## 3. Classic mode
 
@@ -282,7 +284,8 @@ release, so a transport writes `unsafe` only inside its
    mode has one multishot op, and the direct path is off.
 4. **Protocol-blind and slot-blind.** Byte windows and caller iovecs
    only.
-5. **The reader never closes `fd`.**
+5. **The socket outlives every op on it.** Each op's slab entry holds
+   a `SharedFd` clone until its terminal CQE.
 6. **Cancellation safety** comes from the reactor's orphan protocol,
    not from reader state.
 7. **A ring buffer is never re-provided while borrowed** (checked by a

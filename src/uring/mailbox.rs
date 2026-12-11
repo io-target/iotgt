@@ -11,6 +11,8 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 
+use crate::uring::ops::SharedFd;
+
 /// Queue plus the receiver-gone flag, guarded by one lock so a send can
 /// never strand a message after the receiver has dropped.
 struct Queue<T> {
@@ -20,7 +22,9 @@ struct Queue<T> {
 
 struct Shared<T> {
     queue: Mutex<Queue<T>>,
-    doorbell: OwnedFd,
+    /// The eventfd, in its own `Arc` so each doorbell read's slab entry can
+    /// hold it open until the read's terminal CQE (see [`SharedFd`]).
+    doorbell: Arc<OwnedFd>,
 }
 
 /// Sending half; clonable, usable from any thread.
@@ -101,8 +105,8 @@ impl<T> Mailbox<T> {
             // with us leaves the eventfd counter non-zero, so the read
             // completes immediately and we re-check.
             let buf = self.read_buf.take().expect("mailbox read buffer leaked");
-            let (result, buf) =
-                crate::uring::ops::read_at(self.shared.doorbell.as_raw_fd(), buf, 0)?.await;
+            let doorbell = SharedFd::from_arc(Arc::clone(&self.shared.doorbell));
+            let (result, buf) = crate::uring::ops::read_at(&doorbell, buf, 0)?.await;
             self.read_buf = Some(buf);
             result?;
         }
@@ -143,7 +147,7 @@ pub fn mailbox<T: Send>() -> io::Result<(MailboxSender<T>, Mailbox<T>)> {
             items: VecDeque::new(),
             closed: false,
         }),
-        doorbell,
+        doorbell: Arc::new(doorbell),
     });
     Ok((
         MailboxSender {

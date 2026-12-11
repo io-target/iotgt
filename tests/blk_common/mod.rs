@@ -41,7 +41,7 @@ use iotgt::engine::slotq::{SendList, SlotState, Violation};
 use iotgt::harness::{ConnHandles, CtrlLink, OnCtx, Route, TargetConfig, Transport};
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown};
 use iotgt::stream::StreamReader;
-use iotgt::uring::ops;
+use iotgt::uring::ops::{self, SharedFd};
 
 // ---- wire protocol ----------------------------------------------------------
 
@@ -244,6 +244,10 @@ async fn run_queue(conn: BlkConn, on_ctx: OnCtx<()>) {
         backend,
         permit,
     } = conn;
+    // On this thread the socket becomes a `SharedFd`: the reader and the
+    // sender each hold a clone, and every op they leave in flight holds
+    // its own until its terminal CQE.
+    let sock = SharedFd::new(sock);
     let fd = sock.as_raw_fd();
     let mut q: Queue<BlkReq, BlkReply> = Queue::install(QueueConfig {
         qid: 1,
@@ -268,6 +272,7 @@ async fn run_queue(conn: BlkConn, on_ctx: OnCtx<()>) {
     // can close.
     core.slots()
         .set_poison_hook(Some(Box::new(move || shutdown(fd))));
+    let (reader_fd, sender_fd) = (sock.clone(), sock.clone());
     let mut held = Held {
         res: Some((sock, permit)),
         freed: false,
@@ -281,9 +286,9 @@ async fn run_queue(conn: BlkConn, on_ctx: OnCtx<()>) {
         Rc::clone(&core),
         Rc::clone(q.send()),
         Rc::clone(&order),
-        fd,
+        sender_fd,
     ));
-    recv_loop(&core, q.send(), &order, fd).await;
+    recv_loop(&core, q.send(), &order, reader_fd).await;
     // Intake has stopped. Free the socket and permit after a clean drain;
     // otherwise they leak with the queue (`held` counts it when it drops).
     let teardown = q.shutdown(|_| shutdown(fd), held.res.take()).await;
@@ -297,7 +302,7 @@ async fn run_queue(conn: BlkConn, on_ctx: OnCtx<()>) {
 /// use the fd number), or handed to a `shutdown` that did not end `Clean`
 /// (it returned `Leaked`, or its future was dropped).
 struct Held {
-    res: Option<(OwnedFd, ConnPermit)>,
+    res: Option<(SharedFd, ConnPermit)>,
     freed: bool,
 }
 
@@ -333,7 +338,7 @@ async fn recv_loop(
     core: &QueueCore<BlkReq>,
     send: &SendList<BlkReply>,
     order: &RefCell<VecDeque<u16>>,
-    fd: RawFd,
+    fd: SharedFd,
 ) {
     let mut reader = StreamReader::new(fd, 64 * 1024);
     loop {
@@ -470,7 +475,7 @@ async fn send_loop(
     core: Rc<QueueCore<BlkReq>>,
     send: Rc<SendList<BlkReply>>,
     order: Rc<RefCell<VecDeque<u16>>>,
-    fd: RawFd,
+    fd: SharedFd,
 ) {
     let mut done: Vec<Option<BlkReply>> = vec![None; usize::from(core.sqsize())];
     while let Some(reply) = send.next().await {
@@ -484,7 +489,7 @@ async fn send_loop(
                 .slot(reply.tag)
                 .data()
                 .for_each_seg(0, reply.len as usize, |seg| buf.extend_from_slice(seg));
-            if send_all(fd, buf).await.is_err() {
+            if send_all(&fd, buf).await.is_err() {
                 core.slots().poison(Violation {
                     tag: reply.tag,
                     op: "blk send",
@@ -509,7 +514,7 @@ fn next_in_order(
 }
 
 /// Send all of `buf` with owned-buffer sends, resuming after a short one.
-async fn send_all(fd: RawFd, buf: Vec<u8>) -> io::Result<()> {
+async fn send_all(fd: &SharedFd, buf: Vec<u8>) -> io::Result<()> {
     let mut buf = buf.into_boxed_slice();
     loop {
         let (res, sent) = ops::send(fd, buf)?.await;
