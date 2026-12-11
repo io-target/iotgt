@@ -453,8 +453,11 @@ impl StreamSender {
 
     /// A batch just hit the socket: release what the send CQE allows and
     /// classify the batch. Notif-gated iff it actually holds
-    /// notifications — a batch whose every ZC attempt fell back has none
-    /// and is immediately reusable, like the plain path.
+    /// notifications: a batch sent by copy from the start has none and
+    /// is immediately reusable. A batch whose ZC attempt fell back still
+    /// holds that attempt's notif (`ship_batch` stashes it before looking
+    /// at the result), so it goes on `inflight`; that notif resolves at
+    /// once when the failed attempt pinned nothing.
     fn retire<C: Copy>(&mut self, slots: &SlotArray<C>, idx: usize) {
         let batch = &mut self.batches[idx];
         for tag in batch.tags_at_cqe.drain(..) {
