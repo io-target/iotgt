@@ -1,5 +1,12 @@
 # iotgt Architecture Guide
 
+<!-- Every Mermaid diagram below except the sequence diagram starts with
+     `config: layout: dagre` front matter. GitHub's renderer defaults to
+     the ELK layout, a 1.5 MB script that each diagram loads in its own
+     iframe; with eight diagrams on one page, Firefox can miss GitHub's
+     10-second render deadline and show "Unable to render rich display".
+     Keep the front matter on new diagrams. -->
+
 This guide explains how the `iotgt` library is built. It is written for
 a reader who is new to the code. It is also the as-built spec: when the
 code changes, this file changes with it.
@@ -25,6 +32,10 @@ them on storage.
 The library knows no storage protocol. A **frontend** adds the protocol.
 
 ```mermaid
+---
+config:
+  layout: dagre
+---
 flowchart LR
     host["Host<br/>(initiator)"] -- network --> fe
     subgraph process["one target process"]
@@ -93,6 +104,10 @@ like SPDK's request tracker, but in async Rust.
 A slot moves through five states:
 
 ```mermaid
+---
+config:
+  layout: dagre
+---
 stateDiagram-v2
     [*] --> Free
     Free --> Receiving: claim_tag / await_tag
@@ -112,6 +127,10 @@ One process serves one listening port. `iotgt::harness::spawn` starts
 it.
 
 ```mermaid
+---
+config:
+  layout: dagre
+---
 flowchart TB
     host["hosts"] --> ctl
     ctl["iotgt-control<br/>accept, handshake, control socket"]
@@ -179,6 +198,10 @@ queue thread: QueueRuntime (own ring), loop mailbox.recv():
 connected.
 
 ```mermaid
+---
+config:
+  layout: dagre
+---
 stateDiagram-v2
     Down --> Up: first accept (ensure_pool_up)
     Up --> Down: no connection for the grace window (teardown_pool)
@@ -199,6 +222,10 @@ stateDiagram-v2
 modules below it.
 
 ```mermaid
+---
+config:
+  layout: dagre
+---
 flowchart TB
     fe["frontends: iotgt-nvme, blk (test)"] --> harness
     harness --> control
@@ -256,6 +283,10 @@ The tasks of one connection never call each other. They meet only in the
 queue.
 
 ```mermaid
+---
+config:
+  layout: dagre
+---
 flowchart LR
     recv["recv loop<br/>(transport)"] -- "claim_tag / await_tag, submit" --> q
     q["QueueCore&lt;C&gt;<br/>+ send list"] -- "await_command" --> slot["slot tasks × sqsize<br/>(iotgt::queue)"]
@@ -374,6 +405,10 @@ does the rest. `R` is the transport's resources: socket or verbs
 objects, plus the `ConnPermit`.
 
 ```mermaid
+---
+config:
+  layout: dagre
+---
 flowchart LR
     a["stop intake"] --> b["close buffer pool"]
     b --> c["wait: executing = 0"]
