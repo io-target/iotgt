@@ -414,7 +414,8 @@ of a second protocol:
 
 **The smallest working frontend** is the test-only `blk` protocol in
 `tests/blk_common/`, run end to end by `tests/blk_frontend.rs`. Read it
-first if you want to write a frontend.
+first if you want to write a frontend. `examples/blk_target.rs` runs it
+as a whole target in one process: `cargo run --example blk_target`.
 
 ## 6. RDMA verbs/CM layer (`iotgt::rdma`, feature `rdma`)
 

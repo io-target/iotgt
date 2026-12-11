@@ -66,6 +66,9 @@ complete `Transport`: a TCP block protocol (read, write, flush) routed
 `Route::Any`, a `Queue<BlkReq, BlkReply>` fed by a `StreamReader`,
 commands executed through the `Backend` trait, and its own control op.
 [`tests/blk_frontend.rs`](tests/blk_frontend.rs) runs it end to end.
+[`examples/blk_target.rs`](examples/blk_target.rs) starts it on a real
+port, drives one client session and reads the control socket:
+`cargo run --example blk_target`.
 
 [`iotgt-nvme`](https://github.com/io-target/iotgt-nvme), an NVMe/TCP and
 NVMe/RDMA target, is the existing production frontend.

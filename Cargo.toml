@@ -70,6 +70,13 @@ tempfile = "3"
 name = "custom_backend"
 test = true
 
+# A whole target (harness, queue, backend, control socket) on the test-only
+# blk frontend; runs under `cargo test` as above.
+[[example]]
+name = "blk_target"
+test = true
+required-features = ["harness"]
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
