@@ -157,8 +157,9 @@ pub enum SgeOp {
 /// SGE in `sges` names, after this call returns. So every SGE must lie
 /// inside the memory region registered under `lkey`, and that memory must
 /// stay valid until the signaled work request completes, with success or
-/// error. For `SgeOp::Read`, no Rust reference to it may be live until then. [`fill_sges`] over a slot's pool lease, with the slot held until
-/// its completion, meets this.
+/// error. For `SgeOp::Read`, no Rust reference to it may be live until then.
+/// [`fill_sges`] over a slot's pool lease, with the slot held until its
+/// completion, meets this.
 pub unsafe fn post_sge_runs<G: PostSendGuard>(
     g: &mut G,
     wr_id: u64,
