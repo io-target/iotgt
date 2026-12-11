@@ -520,7 +520,7 @@ How `iotgt-nvme` drives this layer is in its
 
 ## 7. Backend trait
 
-`iotgt::engine::Backend` is the storage interface. It is `Send + Sync`,
+`iotgt::engine::backend::Backend` is the storage interface. It is `Send + Sync`,
 and its IO methods return `impl Future`.
 
 | Method | Purpose |

@@ -32,11 +32,12 @@ use std::time::Duration;
 
 use iotgt::backend::{AnyBackend, MemoryBackend};
 use iotgt::control::server::{CtlOps, Response};
+use iotgt::engine::MAX_QUEUE_ENTRIES;
+use iotgt::engine::backend::{Backend, BackendError};
 use iotgt::engine::permit::{ConnPermit, record_leaked_connection};
 use iotgt::engine::pool::MAX_TRANSFER_BYTES;
 use iotgt::engine::queue::{QueueCore, stat_add};
 use iotgt::engine::slotq::{SendList, SlotState, Violation};
-use iotgt::engine::{Backend, BackendError, MAX_QUEUE_ENTRIES};
 use iotgt::harness::{ConnHandles, CtrlLink, OnCtx, Route, TargetConfig, Transport};
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown};
 use iotgt::stream::StreamReader;

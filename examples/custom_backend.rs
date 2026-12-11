@@ -1,6 +1,6 @@
 //! A storage backend defined by the frontend, next to the built-in ones.
 //!
-//! `iotgt::engine::Backend` is an open trait: the library's null, memory
+//! `iotgt::engine::backend::Backend` is an open trait: the library's null, memory
 //! and file backends are ordinary implementations of it, and a frontend
 //! can add its own. This example
 //!
@@ -20,8 +20,8 @@
 use std::sync::Arc;
 
 use iotgt::backend::{AnyBackend, MemoryBackend};
+use iotgt::engine::backend::{Backend, BackendError, LbaRange, Topology};
 use iotgt::engine::pool::Seg;
-use iotgt::engine::{Backend, BackendError, LbaRange, Topology};
 use iotgt::uring::{QueueRuntime, RingConfig};
 
 const BLOCK_SHIFT: u8 = 9;

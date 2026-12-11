@@ -1,5 +1,5 @@
 //! The built-in storage backends, each an ordinary implementation of
-//! [`crate::engine::Backend`]:
+//! [`crate::engine::backend::Backend`]:
 //!
 //! - [`NullBackend`]: discards writes, reads zeroes.
 //! - [`MemoryBackend`]: RAM-backed, for tests and protocol bring-up.
@@ -23,8 +23,8 @@ pub use file::FileBackend;
 pub use memory::MemoryBackend;
 pub use null::NullBackend;
 
+use crate::engine::backend::{Backend, BackendError, LbaRange, Topology};
 use crate::engine::pool::Seg;
-use crate::engine::{Backend, BackendError, LbaRange, Topology};
 
 /// All compiled-in backends, for heterogeneous namespace maps.
 pub enum AnyBackend {

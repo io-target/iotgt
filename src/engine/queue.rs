@@ -15,7 +15,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::engine::slotq::SlotArray;
-pub use crate::engine::slotq::{Slot, SlotState};
 
 /// Optional transport-specific per-queue counters (e.g. RDMA work-request
 /// classes) reported alongside [`QueueStats`] under a `"wr"` object in
@@ -201,6 +200,7 @@ impl<C: Copy> QueueCore<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::slotq::SlotState;
     use std::task::Poll;
 
     #[test]

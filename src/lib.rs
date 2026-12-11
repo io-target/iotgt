@@ -4,8 +4,9 @@
 //! composes, one module each:
 //!
 //! - [`engine`]: the queue engine — command-slot array with one task per
-//!   tag, shared buffer pool, connection permits, the [`engine::Backend`]
-//!   trait, the generic per-connection context. No IO, no dependencies.
+//!   tag, shared buffer pool, connection permits, the
+//!   [`engine::backend::Backend`] trait, the generic per-connection
+//!   context. No IO, no dependencies.
 //! - [`uring`]: the per-thread io_uring reactor and op futures under a
 //!   Tokio current-thread runtime, plus the cross-thread mailbox.
 //! - [`cpus`]: locality-aware even CPU grouping for IO-thread pinning.
@@ -56,6 +57,26 @@ pub mod uring;
 /// let mut batch = iotgt::uring::sendbatch::GatherBatch::new(4096, 8);
 /// let data = [0u8; 4];
 /// batch.push_raw(data.as_ptr(), data.len());
+/// ```
+///
+/// Each public item has one path: `engine::backend::Backend`,
+/// `engine::slotq::SlotState`, `uring::bufring::BufRing`,
+/// `uring::ops::BackendFd`. No parent module re-exports them.
+///
+/// ```compile_fail,E0432
+/// use iotgt::engine::{Backend, BackendError, LbaRange, Topology};
+/// ```
+///
+/// ```compile_fail,E0432
+/// use iotgt::engine::queue::{Slot, SlotState};
+/// ```
+///
+/// ```compile_fail,E0432
+/// use iotgt::uring::{BufRing, RecvChunk};
+/// ```
+///
+/// ```compile_fail,E0432
+/// use iotgt::uring::BackendFd;
 /// ```
 #[cfg_attr(
     feature = "control",

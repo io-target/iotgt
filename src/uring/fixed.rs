@@ -7,7 +7,7 @@ use crate::uring::reactor::Reactor;
 /// A registered fixed-buffer slot on the registering thread's reactor,
 /// released (kernel pin cleared, index returned to the free list) on drop.
 ///
-/// Holds its own `Rc<Reactor>` like [`crate::uring::BufRing`]: `QueueRuntime::drop`
+/// Holds its own `Rc<Reactor>` like [`crate::uring::bufring::BufRing`]: `QueueRuntime::drop`
 /// clears the thread-local reactor before the runtime's fields drop, so an
 /// unregister routed through the thread-local would silently do nothing.
 ///

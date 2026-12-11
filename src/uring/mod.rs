@@ -35,13 +35,11 @@ mod reactor;
 mod runtime;
 pub mod sendbatch;
 
-pub use bufring::{BufRing, RecvChunk};
 pub use cqe::CqeResult;
 pub use fixed::FixedBuffer;
 #[cfg(feature = "harness")]
 pub(crate) use fixed::fixed_buffers_free;
 pub(crate) use fixed::register_fixed_buffer;
-pub use ops::BackendFd;
 pub use probe::{Features, probe};
 pub use reactor::{Reactor, ReactorStats, RingConfig};
 pub use runtime::QueueRuntime;
@@ -100,7 +98,7 @@ pub fn fixed_buffers_supported() -> bool {
 
 /// Fixed-file table index for `fd` on the current thread's reactor, lazily
 /// registering it on first use — `Some(idx)` means disk ops may address `fd`
-/// via [`BackendFd::Fixed`], `None` means use [`BackendFd::Raw`]. `None` when
+/// via [`ops::BackendFd::Fixed`], `None` means use [`ops::BackendFd::Raw`]. `None` when
 /// there is no live reactor. See [`Reactor::fixed_file_index`].
 ///
 /// As with [`register_fixed_buffer`], the returned index is valid only on the

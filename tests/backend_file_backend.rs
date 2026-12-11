@@ -5,9 +5,9 @@
 //! fallback).
 
 use iotgt::backend::FileBackend;
+use iotgt::engine::backend::{Backend, BackendError, LbaRange};
 use iotgt::engine::buf::AlignedBuf;
 use iotgt::engine::pool::Seg;
-use iotgt::engine::{Backend, BackendError, LbaRange};
 use iotgt::uring::{QueueRuntime, RingConfig};
 
 fn scratch_file(name: &str, size: u64) -> std::path::PathBuf {

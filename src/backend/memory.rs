@@ -9,7 +9,7 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::engine::{Backend, BackendError, LbaRange};
+use crate::engine::backend::{Backend, BackendError, LbaRange};
 
 const CHUNK_SHIFT: u32 = 21; // 2 MiB
 const CHUNK_SIZE: usize = 1 << CHUNK_SHIFT;

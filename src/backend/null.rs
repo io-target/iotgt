@@ -1,7 +1,7 @@
 //! Null backend: reads return zeroes, writes are discarded. The
 //! protocol-overhead measurement backend.
 
-use crate::engine::{Backend, BackendError, LbaRange};
+use crate::engine::backend::{Backend, BackendError, LbaRange};
 
 /// See module docs.
 pub struct NullBackend {

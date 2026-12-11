@@ -1,8 +1,9 @@
 //! Protocol-neutral queue engine: the per-queue command-slot array with
 //! one persistent async task per tag ([`slotq`]), the shared buffer pool
 //! ([`pool`]), connection permits ([`permit`]), aligned buffers
-//! ([`buf`]), the [`Backend`] trait that storage backends implement, and
-//! the generic per-connection context [`queue::QueueCore`].
+//! ([`buf`]), the [`backend::Backend`] trait that storage backends
+//! implement, and the generic per-connection context
+//! [`queue::QueueCore`].
 //!
 //! Nothing here executes a protocol: NVMe command handling and the
 //! NVMe target model (subsystems, controller registry) live in
@@ -18,8 +19,6 @@ pub mod permit;
 pub mod pool;
 pub mod queue;
 pub mod slotq;
-
-pub use backend::{Backend, BackendError, LbaRange, Topology};
 
 /// Largest queue we accept.
 ///

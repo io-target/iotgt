@@ -34,8 +34,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::engine::backend::{Backend, BackendError, LbaRange, Topology};
 use crate::engine::pool::{MAX_SEGS, Seg};
-use crate::engine::{Backend, BackendError, LbaRange, Topology};
 use crate::uring::ops;
 
 /// Backing kind, decided by `fstat` at open.
