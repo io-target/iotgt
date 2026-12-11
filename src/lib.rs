@@ -57,5 +57,24 @@ pub mod uring;
 /// let data = [0u8; 4];
 /// batch.push_raw(data.as_ptr(), data.len());
 /// ```
+#[cfg_attr(
+    feature = "control",
+    doc = r#"
+The control server's plumbing is the harness's, not part of the API: only
+`CtlOps`, `Response` and backend selection are public.
+
+```compile_fail,E0603
+use iotgt::control::server::serve;
+```
+
+```compile_fail,E0603
+use iotgt::control::server::CtlState;
+```
+
+```compile_fail,E0603
+use iotgt::control::server::StatsSource;
+```
+"#
+)]
 #[cfg(doctest)]
 mod api_shape {}

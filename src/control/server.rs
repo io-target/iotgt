@@ -50,7 +50,7 @@ impl Response {
 /// Fires one queue thread's stats request (a mailbox send); the
 /// thread's JSON reply lands on the provided sender. The `bool` asks
 /// the thread to zero its counters after the snapshot.
-pub type StatsSource =
+pub(crate) type StatsSource =
     Box<dyn Fn(bool, tokio::sync::oneshot::Sender<serde_json::Value>) + Send + Sync>;
 
 /// The protocol's side of the control API: ops beyond `GET_STATS`.
@@ -65,12 +65,12 @@ pub trait CtlOps: Send + Sync + 'static {
 }
 
 /// Shared state the API operates on.
-pub struct CtlState {
+pub(crate) struct CtlState {
     /// The protocol's ops.
-    pub ops: Box<dyn CtlOps>,
+    pub(crate) ops: Box<dyn CtlOps>,
     /// One per queue thread (admin first, then io threads), for
     /// GET_STATS aggregation.
-    pub stats_sources: Vec<StatsSource>,
+    pub(crate) stats_sources: Vec<StatsSource>,
 }
 
 /// `GET_STATS` request fields (the `"op"` key is checked by the caller).
@@ -87,7 +87,10 @@ struct GetStats {
 
 /// Serve the control API until the listener fails. Spawn on the control
 /// thread's LocalSet.
-pub async fn serve(listener: tokio::net::UnixListener, state: Arc<CtlState>) {
+// Only the harness starts the server, so a build with `control` but not
+// `harness` compiles it unused.
+#[cfg_attr(not(feature = "harness"), allow(dead_code))]
+pub(crate) async fn serve(listener: tokio::net::UnixListener, state: Arc<CtlState>) {
     loop {
         let (stream, _) = match listener.accept().await {
             Ok(pair) => pair,
