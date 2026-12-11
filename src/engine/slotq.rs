@@ -124,7 +124,7 @@ impl<C: Copy> Slot<C> {
 /// `Rc` composite).
 pub struct SlotArray<C: Copy> {
     /// Slot count == maximum concurrent commands.
-    pub nslots: u16,
+    nslots: u16,
     slots: Box<[Slot<C>]>,
     free_tags: RefCell<Vec<u16>>,
     /// Slots currently inside dispatch (possibly awaiting a backend op
@@ -167,6 +167,14 @@ impl<C: Copy> SlotArray<C> {
             poison_hook: Cell::new(None),
             pool: BufPool::new(pool_bytes),
         }
+    }
+
+    /// Slot count == maximum concurrent commands. Inside a
+    /// [`QueueCore`](crate::engine::queue::QueueCore) this equals its
+    /// `sqsize`.
+    #[inline]
+    pub fn nslots(&self) -> u16 {
+        self.nslots
     }
 
     /// The first illegal transition this array refused, if any. Sticky:

@@ -248,12 +248,12 @@ impl<C: Copy + 'static, W: 'static> Drop for Queue<C, W> {
     fn drop(&mut self) {
         // The transport's poison hook may capture a raw fd: disarm it
         // before the transport can close that fd.
-        self.core.set_poison_hook(None);
+        self.core.slots.set_poison_hook(None);
         match self.phase {
             // No slot task ever ran and no slot is executing. Release the
             // registration (take the index, then unregister) before the
             // `Rc`s.
-            Phase::Installed if self.core.executing() == 0 => drop(self.arena.take()),
+            Phase::Installed if self.core.slots.executing() == 0 => drop(self.arena.take()),
             // Unstarted, but the transport left a slot executing, so a
             // backend op may still reference slot memory.
             Phase::Installed => self.leak(),

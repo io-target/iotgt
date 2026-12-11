@@ -165,23 +165,16 @@ impl QueueStatsSnapshot {
 /// work type belongs to the transport ([`crate::engine::slotq::SendList`]
 /// instantiated next to this in the transport's composite).
 pub struct QueueCore<C: Copy> {
-    /// The command slots (also reachable through `Deref`).
+    /// The command slots: claim, submit and release tags here
+    /// (`core.slots.claim_tag()`).
     pub slots: SlotArray<C>,
-    /// Queue depth in entries; slot count.
+    /// Queue depth in entries; equals `slots.nslots()`.
     pub sqsize: u16,
     /// Protocol-assigned queue id, reporting identity only.
     pub qid: u16,
     /// Lifetime IO counters, shared with the owning thread's stats
     /// list.
     pub stats: Rc<QueueStats>,
-}
-
-impl<C: Copy> std::ops::Deref for QueueCore<C> {
-    type Target = SlotArray<C>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.slots
-    }
 }
 
 impl<C: Copy> QueueCore<C> {
@@ -206,18 +199,19 @@ mod tests {
     #[test]
     fn tag_lifecycle() {
         let q = QueueCore::new(1, 4, 4096, 0u64);
-        // Claim all four tags (deref to SlotArray); the fifth fails.
-        let tags: Vec<u16> = (0..4).map(|_| q.claim_tag().unwrap()).collect();
-        assert!(q.claim_tag().is_none());
-        assert!(!q.idle());
+        assert_eq!(q.slots.nslots(), q.sqsize);
+        // Claim all four tags; the fifth fails.
+        let tags: Vec<u16> = (0..4).map(|_| q.slots.claim_tag().unwrap()).collect();
+        assert!(q.slots.claim_tag().is_none());
+        assert!(!q.slots.idle());
 
-        // Walk one slot through the full lifecycle via the deref'd
-        // engine, including the await_command transition (Ready).
+        // Walk one slot through the full lifecycle, including the
+        // await_command transition (Ready).
         let tag = tags[0];
-        q.submit(tag, 0u64);
-        assert_eq!(q.slot(tag).state(), SlotState::Ready);
+        q.slots.submit(tag, 0u64);
+        assert_eq!(q.slots.slot(tag).state(), SlotState::Ready);
         {
-            let fut = q.await_command(tag);
+            let fut = q.slots.await_command(tag);
             let mut fut = std::pin::pin!(fut);
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
@@ -225,13 +219,13 @@ mod tests {
                 panic!("ready slot must dispatch immediately");
             };
         }
-        assert_eq!(q.executing(), 1);
-        assert!(q.begin_respond(tag));
-        assert_eq!(q.executing(), 0);
-        assert_eq!(q.slot(tag).state(), SlotState::Responding);
-        q.release_tag(tag);
-        assert_eq!(q.slot(tag).state(), SlotState::Free);
-        assert_eq!(q.free_tags(), 1);
+        assert_eq!(q.slots.executing(), 1);
+        assert!(q.slots.begin_respond(tag));
+        assert_eq!(q.slots.executing(), 0);
+        assert_eq!(q.slots.slot(tag).state(), SlotState::Responding);
+        q.slots.release_tag(tag);
+        assert_eq!(q.slots.slot(tag).state(), SlotState::Free);
+        assert_eq!(q.slots.free_tags(), 1);
     }
 
     #[test]

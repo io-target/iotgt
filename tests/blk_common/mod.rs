@@ -266,7 +266,8 @@ async fn run_queue(conn: BlkConn, on_ctx: OnCtx<()>) {
     // A dead send path poisons the queue: shut the socket down so a recv
     // parked on it returns. `Queue::shutdown` disarms this before the fd
     // can close.
-    core.set_poison_hook(Some(Box::new(move || shutdown(fd))));
+    core.slots
+        .set_poison_hook(Some(Box::new(move || shutdown(fd))));
     let mut held = Held {
         res: Some((sock, permit)),
         freed: false,
@@ -343,7 +344,7 @@ async fn recv_loop(
         }
         let req = BlkReq::decode(&hdr);
         // Tag exhaustion is backpressure: park until the send path frees one.
-        let Some(tag) = core.await_tag().await else {
+        let Some(tag) = core.slots.await_tag().await else {
             return;
         };
         order.borrow_mut().push_back(tag);
@@ -353,7 +354,7 @@ async fn recv_loop(
         }
         if oversize || !matches!(req.op, OP_READ | OP_WRITE | OP_FLUSH) {
             stat_add(&core.stats.errors, 1);
-            if core.respond_receiving(tag) {
+            if core.slots.respond_receiving(tag) {
                 send.push(BlkReply {
                     tag,
                     status: STATUS_IO,
@@ -365,14 +366,14 @@ async fn recv_loop(
         if req.op == OP_WRITE {
             let len = (req.nblocks as usize) << BLOCK_SHIFT;
             // Never park the serial recv loop on the pool.
-            core.lease_or_owned(tag, len);
-            let slot = core.slot(tag);
+            core.slots.lease_or_owned(tag, len);
+            let slot = core.slots.slot(tag);
             let fill = |off: usize, b: &[u8]| slot.data().write_at(off, b);
             if !read_exact(&mut reader, len, fill).await {
                 return;
             }
         }
-        core.submit(tag, req);
+        core.slots.submit(tag, req);
     }
 }
 
@@ -424,9 +425,9 @@ async fn execute(
         if read {
             // Not `lease_await`: a lease parked behind replies that wait
             // their turn in the send loop would never be served.
-            core.lease_or_owned(tag, len);
+            core.slots.lease_or_owned(tag, len);
         }
-        let data = core.slot(tag).data();
+        let data = core.slots.slot(tag).data();
         let (segs, index) = (data.segs(), data.buf_index());
         // SAFETY: the lease is this `Executing` slot's alone until it
         // responds (a write's was filled by the recv loop before `submit`);
@@ -479,18 +480,19 @@ async fn send_loop(
             buf.extend_from_slice(&[reply.status, 0, 0, 0]);
             buf.extend_from_slice(&reply.len.to_le_bytes());
             // Copied out: the send references no slot memory.
-            core.slot(reply.tag)
+            core.slots
+                .slot(reply.tag)
                 .data()
                 .for_each_seg(0, reply.len as usize, |seg| buf.extend_from_slice(seg));
             if send_all(fd, buf).await.is_err() {
-                core.poison(Violation {
+                core.slots.poison(Violation {
                     tag: reply.tag,
                     op: "blk send",
                     found: SlotState::Responding,
                 });
                 return;
             }
-            core.release_tag(reply.tag);
+            core.slots.release_tag(reply.tag);
         }
     }
 }

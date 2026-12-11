@@ -78,6 +78,20 @@ pub mod uring;
 /// ```compile_fail,E0432
 /// use iotgt::uring::BackendFd;
 /// ```
+///
+/// `QueueCore` is not a smart pointer: slot methods are called on its
+/// `slots` field, and the slot count is read as `sqsize` or
+/// `slots.nslots()`.
+///
+/// ```compile_fail,E0599
+/// let core = iotgt::engine::queue::QueueCore::new(1, 4, 4096, 0u64);
+/// let _ = core.claim_tag();
+/// ```
+///
+/// ```compile_fail,E0616
+/// let core = iotgt::engine::queue::QueueCore::new(1, 4, 4096, 0u64);
+/// let _ = core.slots.nslots;
+/// ```
 #[cfg_attr(
     feature = "control",
     doc = r#"
