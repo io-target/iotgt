@@ -11,6 +11,7 @@ use std::ops::{Deref, DerefMut};
 pub const BUF_ALIGN: usize = 4096;
 
 /// A heap buffer aligned to [`BUF_ALIGN`].
+#[derive(Debug)]
 pub struct AlignedBuf {
     ptr: *mut u8,
     len: usize,

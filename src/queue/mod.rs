@@ -127,6 +127,17 @@ pub struct Queue<C: Copy + 'static, W: 'static> {
     phase: Phase,
 }
 
+impl<C: Copy + 'static, W: 'static> std::fmt::Debug for Queue<C, W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Queue")
+            .field("core", &self.core)
+            .field("phase", &self.phase)
+            .field("tasks", &self.tasks.len())
+            .field("budget", &self.budget)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Where a [`Queue`] is in its lifetime; decides what `Drop` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {

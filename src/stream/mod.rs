@@ -191,6 +191,19 @@ pub struct StreamSender {
     zc_min_avg: usize,
 }
 
+impl std::fmt::Debug for StreamSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamSender")
+            .field("inflight", &self.inflight.len())
+            .field("zc_batches", &self.zc_batches)
+            .field("zc_copied", &self.zc_copied)
+            .field("zc_fallbacks", &self.zc_fallbacks)
+            .field("vec_fixed_ok", &self.vec_fixed_ok)
+            .field("zc_min_avg", &self.zc_min_avg)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Cap on a ZC-bound batch's gathered payload: stop staging once a large-IO
 /// batch holds this much, so one SENDMSG_ZC pins/maps a bounded page set
 /// (256 × 4 KiB) instead of the whole sqsize worth — keeps per-send memlock

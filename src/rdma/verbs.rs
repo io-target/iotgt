@@ -36,6 +36,7 @@ pub fn rdma_devices() -> Vec<String> {
 /// Where a remote RC peer lives, for wiring the INIT→RTR transition. In the
 /// real transport these come from the RDMA-CM exchange; in the loopback test the
 /// QP's own number and the local GID are used (a QP connected to itself).
+#[derive(Debug)]
 pub struct RcDest {
     /// The peer QP number (`dest_qp_num`).
     pub qp_num: u32,
@@ -59,6 +60,15 @@ pub struct Rdma {
     /// The opened device's name (e.g. `rxe0`), so the gates can report
     /// which device actually served the run.
     pub device: String,
+}
+
+impl std::fmt::Debug for Rdma {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rdma")
+            .field("device", &self.device)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Rdma {

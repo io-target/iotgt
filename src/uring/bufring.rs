@@ -127,6 +127,16 @@ pub struct BufRing {
     provided_count: [Cell<u32>; 2],
 }
 
+impl std::fmt::Debug for BufRing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BufRing")
+            .field("bgid", &self.bgid)
+            .field("buf_size", &self.buf_size)
+            .field("tail", &self.tail.get())
+            .finish_non_exhaustive()
+    }
+}
+
 impl BufRing {
     /// Create and register a buffer ring on the current reactor with an
     /// explicit group id `bgid`, using exactly 2 buffers of `ring_bytes / 2`

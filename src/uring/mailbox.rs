@@ -28,6 +28,14 @@ pub struct MailboxSender<T> {
     shared: Arc<Shared<T>>,
 }
 
+impl<T> std::fmt::Debug for MailboxSender<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailboxSender")
+            .field("doorbell", &self.shared.doorbell)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T> Clone for MailboxSender<T> {
     fn clone(&self) -> Self {
         MailboxSender {
@@ -62,6 +70,14 @@ impl<T: Send> MailboxSender<T> {
 pub struct Mailbox<T> {
     shared: Arc<Shared<T>>,
     read_buf: Option<Box<[u8]>>,
+}
+
+impl<T> std::fmt::Debug for Mailbox<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mailbox")
+            .field("doorbell", &self.shared.doorbell)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> Mailbox<T> {

@@ -22,6 +22,14 @@ pub struct QueueRuntime {
     reactor: Rc<Reactor>,
 }
 
+impl std::fmt::Debug for QueueRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueueRuntime")
+            .field("reactor", &self.reactor)
+            .finish_non_exhaustive()
+    }
+}
+
 impl QueueRuntime {
     /// Build the ring and the runtime on the current thread.
     pub fn new(config: RingConfig) -> io::Result<Self> {

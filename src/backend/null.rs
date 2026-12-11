@@ -4,6 +4,7 @@
 use crate::engine::backend::{Backend, BackendError, LbaRange};
 
 /// See module docs.
+#[derive(Debug)]
 pub struct NullBackend {
     block_shift: u8,
     nr_blocks: u64,

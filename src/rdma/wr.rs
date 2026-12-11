@@ -130,7 +130,7 @@ pub fn fill_sges(
 }
 
 /// The one-sided op a batched data-transfer WR issues over a pool run.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum SgeOp {
     /// RDMA READ — pull host write-data into the slot.
     Read,

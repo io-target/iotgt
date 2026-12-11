@@ -52,6 +52,7 @@ const EMPTY_IOVEC: libc::iovec = libc::iovec {
 
 /// File/bdev backend issuing vectored IO; O_DIRECT or buffered+DONTCACHE,
 /// decided at open from `statx STATX_DIOALIGN`. See module docs.
+#[derive(Debug)]
 pub struct FileBackend {
     /// O_DIRECT when the store's DIO alignment fits our 4-byte ring
     /// payloads, else a plain buffered fd.

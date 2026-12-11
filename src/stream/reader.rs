@@ -93,6 +93,19 @@ pub struct StreamReader {
     mode: Mode,
 }
 
+impl std::fmt::Debug for StreamReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mode = match self.mode {
+            Mode::Classic(_) => "classic",
+            Mode::Ring(_) => "ring",
+        };
+        f.debug_struct("StreamReader")
+            .field("fd", &self.fd)
+            .field("mode", &mode)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StreamReader {
     /// Classic reader over `fd` with a `cap`-byte scratch buffer (nvme-tcp
     /// passes 64 KiB). Allocated once; reused for the connection's lifetime.

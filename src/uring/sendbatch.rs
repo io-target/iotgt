@@ -40,6 +40,20 @@ pub struct GatherBatch {
     payload_items: usize,
 }
 
+impl std::fmt::Debug for GatherBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatherBatch")
+            .field("arena_len", &self.arena_len)
+            .field("arena_used", &self.arena_used)
+            .field("buf_index", &self.buf_index)
+            .field("iovs", &self.iovs.len())
+            .field("live", &self.live)
+            .field("payload_bytes", &self.payload_bytes)
+            .field("payload_items", &self.payload_items)
+            .finish_non_exhaustive()
+    }
+}
+
 impl GatherBatch {
     /// Preallocate `arena_bytes` (≥ 4 KiB) of header arena and up to
     /// `iov_cap` iovec entries (clamped to [`UIO_MAXIOV`]).

@@ -22,6 +22,14 @@ pub struct FixedBuffer {
     idx: u16,
 }
 
+impl std::fmt::Debug for FixedBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FixedBuffer")
+            .field("index", &self.idx)
+            .finish_non_exhaustive()
+    }
+}
+
 impl FixedBuffer {
     /// The fixed-buffer table index, for `READV_FIXED`/`WRITEV_FIXED`.
     pub fn index(&self) -> u16 {

@@ -44,6 +44,15 @@ pub struct ConnHandles<E> {
     pub events: CtrlLink<E>,
 }
 
+impl<E> std::fmt::Debug for ConnHandles<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnHandles")
+            .field("stats", &self.stats)
+            .field("events", &self.events)
+            .finish()
+    }
+}
+
 /// A connection's event link: a side-effect-free liveness probe (so the
 /// pool can prune dead entries without delivering events) plus the
 /// delivery itself. The connection filters events itself (e.g. an NVMe
@@ -54,6 +63,13 @@ pub struct CtrlLink<E> {
     /// Deliver an event (a no-op once dead, or if it does not concern
     /// this connection).
     pub deliver: Box<dyn Fn(&E)>,
+}
+
+impl<E> std::fmt::Debug for CtrlLink<E> {
+    // Both fields are closures.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CtrlLink").finish_non_exhaustive()
+    }
 }
 
 /// Install callback, run once a connection's dispatch context exists: the admin

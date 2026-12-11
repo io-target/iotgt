@@ -74,6 +74,14 @@ pub struct CmChannel {
     inner: Arc<ChannelInner>,
 }
 
+impl std::fmt::Debug for CmChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CmChannel")
+            .field("channel", &self.inner.channel)
+            .finish()
+    }
+}
+
 impl CmChannel {
     /// Create a non-blocking CM event channel.
     pub fn new() -> io::Result<CmChannel> {
@@ -199,6 +207,14 @@ impl Drop for IdentifierInner {
 #[derive(Clone)]
 pub struct Identifier {
     inner: Arc<IdentifierInner>,
+}
+
+impl std::fmt::Debug for Identifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Identifier")
+            .field("id", &self.inner.id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The RC-tuned `rdma_conn_param` shared by accept and connect.
@@ -421,6 +437,14 @@ pub struct QueuePairAttribute {
     mask: i32,
 }
 
+impl std::fmt::Debug for QueuePairAttribute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueuePairAttribute")
+            .field("mask", &format_args!("{:#x}", self.mask))
+            .finish_non_exhaustive()
+    }
+}
+
 impl QueuePairAttribute {
     /// The negotiated `max_rd_atomic` (outstanding RDMA READs this QP may
     /// initiate) — what the CM accept reply must advertise as initiator_depth.
@@ -490,6 +514,19 @@ impl From<u32> for EventType {
 /// librdmacm frees the event and anything it references at ack).
 pub struct Event {
     event: Option<NonNull<rdma_cm_event>>,
+}
+
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Event");
+        // `event` is `None` only inside drop, once acked.
+        if self.event.is_some() {
+            d.field("event_type", &self.event_type())
+                .field("status", &self.status())
+                .field("id", &self.raw_id());
+        }
+        d.finish()
+    }
 }
 
 impl Event {

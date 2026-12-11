@@ -64,6 +64,17 @@ pub struct Slot<C: Copy> {
     recv_offset: Cell<u32>,
 }
 
+impl<C: Copy> std::fmt::Debug for Slot<C> {
+    // No `C: Debug` bound: the command stash is not printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Slot")
+            .field("state", &self.state.get())
+            .field("data_len", &self.data_len.get())
+            .field("recv_offset", &self.recv_offset.get())
+            .finish_non_exhaustive()
+    }
+}
+
 #[allow(missing_docs)] // accessor naming mirrors the field semantics above
 impl<C: Copy> Slot<C> {
     fn new(init: C) -> Self {
@@ -147,6 +158,16 @@ pub struct SlotArray<C: Copy> {
     /// lease is returned at `release_tag`. Declared last so it outlives
     /// the slots during drop (their leases reference it).
     pool: Rc<BufPool>,
+}
+
+impl<C: Copy> std::fmt::Debug for SlotArray<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlotArray")
+            .field("nslots", &self.nslots)
+            .field("executing", &self.executing.get())
+            .field("violation", &self.violation.get())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<C: Copy> SlotArray<C> {
@@ -452,6 +473,14 @@ pub struct SendList<W> {
     /// is drained), letting the send task exit before slot memory is
     /// freed.
     closed: Cell<bool>,
+}
+
+impl<W> std::fmt::Debug for SendList<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendList")
+            .field("closed", &self.closed.get())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<W> SendList<W> {

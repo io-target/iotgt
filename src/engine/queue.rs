@@ -177,6 +177,17 @@ pub struct QueueCore<C: Copy> {
     pub stats: Rc<QueueStats>,
 }
 
+impl<C: Copy> std::fmt::Debug for QueueCore<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueueCore")
+            .field("qid", &self.qid)
+            .field("sqsize", &self.sqsize)
+            .field("slots", &self.slots)
+            .field("stats", &self.stats)
+            .finish()
+    }
+}
+
 impl<C: Copy> QueueCore<C> {
     /// Allocate a queue: `sqsize` slots sharing a `pool_bytes` data-buffer
     /// pool, every slot's command stash initialized to `init`.
@@ -195,6 +206,28 @@ mod tests {
     use super::*;
     use crate::engine::slotq::SlotState;
     use std::task::Poll;
+
+    #[test]
+    fn debug_needs_no_debug_command_type() {
+        /// A command type without `Debug`, like a protocol's raw SQE.
+        #[derive(Clone, Copy)]
+        struct Sqe;
+        let q = QueueCore::new(7, 4, 4096, Sqe);
+        let tag = q.slots.claim_tag().unwrap();
+        q.slots.submit(tag, Sqe);
+        let s = format!("{q:?}");
+        assert!(
+            s.starts_with(
+                "QueueCore { qid: 7, sqsize: 4, slots: SlotArray { nslots: 4, executing: 0, \
+                 violation: None, .. }, stats: QueueStats {"
+            ),
+            "{s}"
+        );
+        assert_eq!(
+            format!("{:?}", q.slots.slot(tag)),
+            "Slot { state: Ready, data_len: 0, recv_offset: 0, .. }"
+        );
+    }
 
     #[test]
     fn tag_lifecycle() {

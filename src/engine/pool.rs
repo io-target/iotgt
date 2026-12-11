@@ -73,6 +73,15 @@ pub struct SlotData {
     owner: Owner,
 }
 
+impl std::fmt::Debug for SlotData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlotData")
+            .field("len", &self.len)
+            .field("segs", &self.segs())
+            .finish_non_exhaustive()
+    }
+}
+
 enum Owner {
     /// No buffer leased (the resting state between commands).
     Empty,
@@ -298,6 +307,17 @@ pub struct BufPool {
     /// a vectored fixed-buffer ZC send needs no per-send page map. Never freed
     /// back to `free`; lives as long as the pool.
     send_arena: Cell<Option<(*mut u8, usize)>>,
+}
+
+impl std::fmt::Debug for BufPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BufPool")
+            .field("npages", &self.npages)
+            .field("free_pages", &self.free_pages.get())
+            .field("closed", &self.closed.get())
+            .field("buf_index", &self.buf_index.get())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Insert `run` into the sorted free list, coalescing with neighbors.

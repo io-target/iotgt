@@ -27,6 +27,7 @@ use crate::engine::backend::{Backend, BackendError, LbaRange, Topology};
 use crate::engine::pool::Seg;
 
 /// All compiled-in backends, for heterogeneous namespace maps.
+#[derive(Debug)]
 pub enum AnyBackend {
     /// See [`NullBackend`].
     Null(NullBackend),

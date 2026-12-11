@@ -36,6 +36,15 @@ pub struct RdmaRaw<R> {
     pub stop: Arc<Notify>,
 }
 
+impl<R> std::fmt::Debug for RdmaRaw<R> {
+    // No `R: Debug` bound: the protocol's request is not printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RdmaRaw")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A live accepted connection the listener tracks: its cm_id (kept alive +
 /// matched against later CM events) and the stop signal to end its queue.
 struct ConnSlot {
@@ -59,6 +68,15 @@ pub struct RdmaListener<A: CmAdmit> {
     /// also fires the connection's stop signal), bounding this across reconnects.
     conns: Vec<ConnSlot>,
     _admit: PhantomData<fn() -> A>,
+}
+
+impl<A: CmAdmit> std::fmt::Debug for RdmaListener<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RdmaListener")
+            .field("ch", &self.ch)
+            .field("conns", &self.conns.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<A: CmAdmit> RdmaListener<A> {

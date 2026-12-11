@@ -15,6 +15,7 @@ static LEAKED_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 /// one whose queue leaks never returns it. This is how the control
 /// thread bounds concurrent connections (and thus total preallocated
 /// queue memory) across queue threads.
+#[derive(Debug)]
 pub struct ConnPermit(Arc<AtomicUsize>);
 
 impl ConnPermit {

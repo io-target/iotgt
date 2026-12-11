@@ -26,7 +26,7 @@ use crate::uring::reactor::SqeClass;
 /// the plain non-registered fallback.
 ///
 /// [`Reactor::fixed_file_index`]: crate::uring::Reactor::fixed_file_index
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum BackendFd {
     /// A plain (non-registered) file descriptor.
     Raw(RawFd),
@@ -41,6 +41,7 @@ fn buf_len(buf: &[u8]) -> io::Result<u32> {
 
 /// Future of an op that owns one buffer; resolves to the syscall result
 /// plus the buffer handed back.
+#[derive(Debug)]
 pub struct BufOp {
     op: Op,
 }
@@ -55,6 +56,7 @@ impl Future for BufOp {
 }
 
 /// Future of an op without resources; resolves to the syscall result.
+#[derive(Debug)]
 pub struct RawOp {
     op: Op,
 }
@@ -136,6 +138,7 @@ pub fn send(fd: RawFd, buf: Box<[u8]>) -> io::Result<BufOp> {
 }
 
 /// Future of a two-segment vectored send; hands both buffers back.
+#[derive(Debug)]
 pub struct SendVectored {
     op: Op,
 }
@@ -167,6 +170,7 @@ pub fn send_vectored(fd: RawFd, header: Box<[u8]>, payload: Box<[u8]>) -> io::Re
 }
 
 /// Future resolving to one accepted connection.
+#[derive(Debug)]
 pub struct Accept {
     op: Op,
 }
@@ -199,6 +203,7 @@ pub fn accept(fd: RawFd) -> io::Result<Accept> {
 }
 
 /// Stream of accepted connections from a multishot accept.
+#[derive(Debug)]
 pub struct AcceptMulti {
     op: MultiOp,
 }
@@ -231,6 +236,7 @@ pub fn accept_multi(fd: RawFd) -> io::Result<AcceptMulti> {
 }
 
 /// Future of a ring timer.
+#[derive(Debug)]
 pub struct Sleep {
     op: Op,
 }
@@ -271,6 +277,7 @@ pub fn poll_add(fd: RawFd, events: u32) -> io::Result<RawOp> {
 /// a CQE per readiness edge. The persistent analog of [`poll_add`] — the op is
 /// registered once and stays armed, so a reactor loop watching an RDMA
 /// completion-channel fd never re-registers per wake (no drop/re-submit churn).
+#[derive(Debug)]
 pub struct PollMulti {
     op: MultiOp,
 }
@@ -448,6 +455,7 @@ pub unsafe fn recvmsg_raw(fd: RawFd, msg: *mut libc::msghdr) -> io::Result<RawOp
 
 /// Stream of received chunks from a multishot recv backed by a
 /// provided-buffer ring ([`crate::uring::bufring::BufRing`]).
+#[derive(Debug)]
 pub struct RecvMultiOp {
     op: MultiOp,
 }
@@ -534,6 +542,7 @@ const NOTIF_ZC_COPIED: u32 = 1 << 31;
 /// last page reference ([`SendZcOp::into_notif`]). The notif handle
 /// must be taken and awaited (or deliberately orphaned) before any
 /// referenced memory is reused.
+#[derive(Debug)]
 pub struct SendZcOp {
     op: MultiOp,
 }
@@ -560,6 +569,7 @@ impl SendZcOp {
 /// Future of a ZC send's notification CQE; yields `true` when the
 /// kernel reported the data was copied rather than sent zero-copy
 /// (REPORT_USAGE — always the case on loopback).
+#[derive(Debug)]
 pub struct ZcNotif {
     op: MultiOp,
 }

@@ -134,6 +134,15 @@ pub(in crate::uring) struct Op {
     done: bool,
 }
 
+impl std::fmt::Debug for Op {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Op")
+            .field("key", &self.key)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Op {
     /// Submit an SQE built by `build` (which receives the `user_data` key)
     /// with `resources` kept alive in the slab entry.
@@ -193,6 +202,15 @@ pub(in crate::uring) struct MultiOp {
     reactor: Rc<Reactor>,
     key: usize,
     done: bool,
+}
+
+impl std::fmt::Debug for MultiOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MultiOp")
+            .field("key", &self.key)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
 }
 
 impl MultiOp {

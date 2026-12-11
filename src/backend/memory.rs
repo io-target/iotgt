@@ -28,6 +28,17 @@ pub struct MemoryBackend {
     write_delay_us: AtomicU64,
 }
 
+impl std::fmt::Debug for MemoryBackend {
+    // The chunks are the device's contents: not printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryBackend")
+            .field("block_shift", &self.block_shift)
+            .field("nr_blocks", &self.nr_blocks)
+            .field("write_delay_us", &self.write_delay_us)
+            .finish_non_exhaustive()
+    }
+}
+
 impl MemoryBackend {
     /// A zero-filled store of `size_bytes` rounded down to whole blocks.
     pub fn new(size_bytes: u64, block_shift: u8) -> Self {
@@ -189,6 +200,17 @@ mod tests {
         assert_eq!(
             block_on(be.write(u64::MAX, &buf)).unwrap_err(),
             BackendError::OutOfRange
+        );
+    }
+
+    #[test]
+    fn debug_shows_geometry_not_contents() {
+        let be = MemoryBackend::new(1 << 20, 12);
+        block_on(be.write(0, &[0xABu8; 4096])).unwrap();
+        let s = format!("{be:?}");
+        assert_eq!(
+            s,
+            "MemoryBackend { block_shift: 12, nr_blocks: 256, write_delay_us: 0, .. }"
         );
     }
 }

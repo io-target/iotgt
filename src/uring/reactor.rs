@@ -195,6 +195,14 @@ pub struct Reactor {
     file_index_cache: RefCell<Vec<(RawFd, Option<u16>)>>,
 }
 
+impl std::fmt::Debug for Reactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reactor")
+            .field("stats", &self.stats())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Reactor {
     /// Build the ring and install this reactor as the thread's current one.
     ///
