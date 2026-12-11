@@ -1,531 +1,621 @@
-# iotgt Architecture Specification
+# iotgt Architecture Guide
 
-Status: as-built spec of the protocol-neutral `iotgt` library (engine,
-reactor, queue lifetime, stream harness, backends, control plane,
-queue-thread harness, RDMA verbs/CM layer). The NVMe frontend built on
-it, `iotgt-nvme` (NVMe model, NVMe/TCP and NVMe/RDMA transports, the
-target's milestones), lives in its own repository with its own spec,
-[`docs/architecture.md`](https://github.com/io-target/iotgt-nvme/blob/main/docs/architecture.md).
-Send/recv harness walkthroughs: [`stream-sender.md`](stream-sender.md),
-[`stream-reader.md`](stream-reader.md). Next steps:
-[`roadmap.md`](roadmap.md).
+This guide explains how the `iotgt` library is built. It is written for
+a reader who is new to the code. It is also the as-built spec: when the
+code changes, this file changes with it.
+
+Section numbers are stable. Other documents point at them (for example
+"library spec §5").
+
+| Related document | What it covers |
+|------------------|----------------|
+| [`stream-sender.md`](stream-sender.md) | the shared send path, step by step |
+| [`stream-reader.md`](stream-reader.md) | the shared receive path, step by step |
+| [`roadmap.md`](roadmap.md) | what comes next |
+| [`iotgt-nvme` spec](https://github.com/io-target/iotgt-nvme/blob/main/docs/architecture.md) | the NVMe target built on this library |
+
+## Start here
+
+### What iotgt is
+
+`iotgt` is a Rust library for building a **storage target**: a server
+that receives read and write commands from hosts over a network and runs
+them on storage.
+
+The library knows no storage protocol. A **frontend** adds the protocol.
+
+```mermaid
+flowchart LR
+    host["Host<br/>(initiator)"] -- network --> fe
+    subgraph process["one target process"]
+        fe["Frontend<br/>protocol: NVMe, test blk, ..."]
+        lib["iotgt library<br/>threads, queues, buffers, io_uring"]
+        be["Backend<br/>null / memory / file / block device"]
+        fe --> lib --> be
+    end
+```
+
+| Part | Who writes it | Example |
+|------|---------------|---------|
+| Frontend | the protocol author | `iotgt-nvme` (own repository), `blk` (test only, `tests/blk_common/`) |
+| Library | this repository | everything in `src/` |
+| Backend | built in, or the frontend's own | `Null`, `Memory`, `File` |
+
+### Words used in this guide
+
+| Word | Meaning |
+|------|---------|
+| Queue | one connection from a host, with a fixed number of commands in flight |
+| Depth (`sqsize`) | that fixed number, set when the connection is set up |
+| Slot | the memory and state for one in-flight command |
+| Tag | the index of a slot |
+| Queue thread | a thread that owns queues: the admin thread or an IO thread |
+| Ring | an io_uring instance; each queue thread has its own |
+| Reactor | the code that submits operations to the ring and wakes tasks on completion |
+| Mailbox | the only way to send something into a queue thread |
+| Transport | the frontend's code for one kind of connection (TCP, RDMA) |
+| Backend | the storage that commands run on |
+| Lease | buffer pages borrowed from the queue's pool for one command |
+
+### The life of one command
+
+```mermaid
+sequenceDiagram
+    participant H as Host
+    participant R as recv loop
+    participant S as slot task
+    participant B as backend
+    participant T as send loop
+    H->>R: command (+ write data)
+    R->>S: get a tag, fill the slot, submit
+    S->>B: read / write / flush
+    B-->>S: done
+    S->>T: push the response
+    T->>H: response (+ read data)
+    T->>S: release the tag (slot is free again)
+```
+
+All of this, for one queue, runs on one thread. Sections 1 to 5 explain
+each piece.
 
 ## 1. The core idea: bounded concurrency
 
-A queue has a fixed depth, set when its connection is set up. iotgt
-builds its scheduling on that bound (like SPDK's request tracker, in
-async Rust):
+A queue has a fixed depth. iotgt builds its scheduling on that bound,
+like SPDK's request tracker, but in async Rust.
 
 | Rule | How |
 |------|-----|
-| Fixed slots | queue install allocates exactly `sqsize` slots (`SlotArray<C>`, `iotgt::engine::slotq`) |
-| Task per tag | one persistent task per slot loops: wait for command → dispatch → wait for backend → queue response → return tag |
-| Tag = slot index | a transfer id the transport uses (on the wire, or as the low 32 bits of an RDMA wr_id, `iotgt::rdma::wr`) is the slot index; the protocol's own request id is stored in the slot and echoed, so no id→slot map exists |
-| Cheap wakeups | same-thread `Cell<Option<Waker>>`: no atomics, channels or allocation |
+| Fixed slots | installing a queue allocates exactly `sqsize` slots (`SlotArray<C>`, `iotgt::engine::slotq`) |
+| One task per slot | each slot has one long-lived task: wait for command → run it → wait for backend → queue response |
+| Tag = slot index | the transport uses the slot index as its transfer id (on the wire, or as the low 32 bits of an RDMA `wr_id`). The protocol's own request id is stored in the slot and echoed. There is no id → slot map |
+| Cheap wakeups | a same-thread `Cell<Option<Waker>>`: no atomics, no channels, no allocation |
 
-Steady-state IO path: **zero allocations, zero atomic RMW, zero locks**.
+A slot moves through five states:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Free
+    Free --> Receiving: claim_tag / await_tag
+    Receiving --> Ready: submit
+    Ready --> Executing: await_command
+    Executing --> Responding: begin_respond
+    Receiving --> Responding: respond_receiving (error reply)
+    Responding --> Free: release_tag
+```
+
+Result on the steady-state IO path: **no allocation, no atomic
+read-modify-write, no locks**.
 
 ## 2. Process and thread model
 
-One process serves one listening port (`iotgt::harness::spawn`):
+One process serves one listening port. `iotgt::harness::spawn` starts
+it.
 
-```text
-process
-├── "iotgt-control"    Tokio current-thread: accept, handshake → Route,
-│                      UDS control plane; routes Admin → admin,
-│                      Io(n) → IO thread n % N, Any → round-robin
-├── "iotgt-admin"      own ring; every connection routed Admin;
-│                      never pinned
-└── "iotgt-io0..N-1"   own ring, slots, buffers; pinned per §10
+```mermaid
+flowchart TB
+    host["hosts"] --> ctl
+    ctl["iotgt-control<br/>accept, handshake, control socket"]
+    ctl -- "mailbox: Admin" --> admin["iotgt-admin<br/>own ring, never pinned"]
+    ctl -- "mailbox: Io(n) or Any" --> io["iotgt-io0 ... ioN-1<br/>own ring each, pinned"]
 ```
 
-The handshake runs on the control thread because the routing key (a
-queue id, for a protocol that has one) is known only after transport
-setup (blind round-robin would put admin connections on IO threads), and
-handshake traffic is low-rate. The finished connection becomes a
-transport `Conn`, which is mailed to its queue thread. That thread owns
-it until it closes.
+| Thread | Runtime | Job |
+|--------|---------|-----|
+| `iotgt-control` | Tokio current-thread | accept, handshake, route, control socket (§9) |
+| `iotgt-admin` | own ring | every connection routed `Admin` |
+| `iotgt-io0..N-1` | own ring, slots, buffers | IO connections; pinned to CPUs (§10) |
 
-**Mailbox rule.** The only way into a queue thread is its mailbox
-(`iotgt::uring::mailbox`): a mutex-protected queue plus an eventfd
-doorbell. The queue thread keeps a read armed on the eventfd in its
-ring, so a doorbell wakes it even inside `io_uring_enter`. Queue-thread
-handles are not `Send`; only the mailbox sender crosses threads.
+**Why the handshake runs on the control thread.** The routing key (a
+queue id, if the protocol has one) is known only after the handshake.
+Handshakes are rare, so one thread is enough.
 
-A transport may add threads of its own. An RDMA transport runs
-`iotgt::rdma`'s CM listener on a thread with its own reactor (the
-`rdma_cm` event channel's fd parks on io_uring `POLL_ADD`, which plain
-Tokio cannot do); its accepted connections go to the same admin/IO
-threads.
+**Routing.** The handshake returns a `Route`:
+
+| `Route` | Goes to |
+|---------|---------|
+| `Admin` | the admin thread |
+| `Io(n)` | IO thread `n % N` |
+| `Any` | the next IO thread, round-robin |
+
+**Mailbox rule.** A queue thread can be reached only through its
+mailbox (`iotgt::uring::mailbox`):
+
+- It is a mutex-protected queue plus an eventfd doorbell.
+- The queue thread keeps a read armed on the eventfd in its ring, so a
+  doorbell wakes it even inside `io_uring_enter`.
+- Queue-thread handles are not `Send`. Only the mailbox sender crosses
+  threads.
+
+**Extra threads.** A transport may add its own. An RDMA transport runs
+the `iotgt::rdma` CM listener on a thread with its own reactor. Its
+accepted connections go to the same admin and IO threads.
 
 ### 2.1 Assembly: what the harness `spawn()` wires up
 
-A frontend builds a `TargetConfig<P>` (engine knobs plus the protocol's
+A frontend builds a `TargetConfig<P>` (library knobs plus the protocol's
 own `proto: P`) and calls `iotgt::harness::spawn::<T>()` with its
-`Transport` `T`, which names the protocol's `Config`, per-bind `Port`,
-admin-thread `Event`, control ops and `OWNER_KEY` (§5).
+`Transport` `T` (§5).
 
 ```text
 spawn::<T>() → thread "iotgt-control" → control_loop::<T>():
   T::bind(); T::build_port()     the protocol's port state, once per bind
-  spawn_control_api()            CtlState { T::ctl_ops(port, notify, groups), stats }
+  spawn_control_api()            the control socket (§9)
   loop select!
    ├─ T::accept() → handle_accept():
-   │    ensure_pool_up()        build admin + N IO threads if down
+   │    ensure_pool_up()        start admin + N IO threads if down
    │    active += 1             reject past MAX_CONNECTIONS (256)
-   │    spawn T::handshake(raw, cfg, port, ConnPermit) → (Route, conn)
-   │    Admin → admin mailbox   Io(n) → io[n % N]   Any → io[next++ % N]
-   └─ idle.tick() → teardown the pool after the grace window
+   │    spawn T::handshake(...) → (Route, conn)
+   │    mail conn to its queue thread
+   └─ idle.tick() → stop the threads after the grace window
 
 queue thread: QueueRuntime (own ring), loop mailbox.recv():
   Conn      → spawn_local(T::run_queue(conn, on_ctx))
-  Stats     → snapshot own counters (owner id under T::OWNER_KEY), reply
-  Event     → offer a T::Event to live admin connections (admin thread);
-              each filters at delivery
+  Stats     → snapshot own counters, reply
+  Event     → offer a T::Event to live admin connections (admin thread)
   Shutdown  → return (ring drops)
 ```
 
-`next`, the `Route::Any` cursor, is a `Cell` owned by the control loop and
-shared by `Rc` with the handshake tasks (all `spawn_local` on the control
-thread). The `blk` test frontend (`tests/blk_common/`) routes
-every connection `Any`.
+**The thread pool is lazy.** Queue threads exist only while hosts are
+connected.
 
-**Lazy pool, idle teardown.** `senders: Mutex<Option<PoolSenders>>`
-says whether the pool is up (`None` = down). It is control-plane only.
-
-```text
-      first accept (or first after teardown): ensure_pool_up()
-  None ──────────────────────────────────────────────────► Some(pool)
-   ▲                                                          │
-   └── active == 0 for the grace window: teardown_pool() ◄────┘
+```mermaid
+stateDiagram-v2
+    Down --> Up: first accept (ensure_pool_up)
+    Up --> Down: no connection for the grace window (teardown_pool)
 ```
 
-- Grace window: `TargetConfig::idle_teardown` (`None` = never; a
-  frontend sets its default, 30 s for `iotgt-nvme`, longer than a host
-  reconnect).
-- `active` counts connections; `ConnPermit` decrements it on close.
-- A **leaked connection** (its teardown ran out of budget, its send task
-  panicked, or its connection future was dropped mid-flight; see §5
-  step 6) never returns its permit: it keeps its slot against
-  `MAX_CONNECTIONS` until the process restarts, so enough leaks refuse
-  new hosts. Each transport counts its leaks once, process-wide
-  (`iotgt::engine::permit::leaked_connections`); `GET_STATS` reports the
-  count as `leaked_connections` (never cleared), and the
-  connection-limit warning includes it.
-- Startup handshake: each queue thread builds its ring on its own
-  thread and reports ready (or the init error) over a channel before
-  `ensure_pool_up` moves on. The pool is published all-or-nothing: if any
-  thread fails to start, the rest are told to shut down, the pool stays
-  `None`, and the next accept retries.
-- Dead threads: `Mailbox` marks itself closed on drop (under the queue
-  lock) and drops anything still queued; `MailboxSender::send` then
-  returns the message. A connection routed to a dead thread is closed at
-  once (socket closed or cm_id destroyed, `ConnPermit` released) instead
-  of hanging, and a stats request to it fails fast ("thread
-  unresponsive"). A thread that dies after startup is not respawned;
-  the pool is rebuilt only after an idle teardown (no connections for
-  the idle grace). While any connection stays up (or with idle teardown
-  off), connections routed to the dead thread keep being refused with a
-  logged close, and `GET_STATS` reports the thread as unresponsive.
-- While down: a stats query returns zeros (never blocks); a protocol
-  event is a no-op (the change is already in the port state).
+| Topic | Behavior |
+|-------|----------|
+| Grace window | `TargetConfig::idle_teardown`. `None` = never stop. The frontend picks the default (`iotgt-nvme`: 30 s) |
+| Connection count | `active`; a `ConnPermit` decrements it when the connection closes |
+| Startup | each queue thread builds its ring and reports ready or an error. All or nothing: if one fails, the rest stop, the pool stays down, and the next accept retries |
+| While down | a stats query returns zeros; a protocol event is a no-op (the change is already in the port state) |
+| Dead thread | its mailbox closes and returns messages to the sender. A connection routed there is closed at once. A stats request fails fast ("thread unresponsive"). The thread is not restarted; the pool is rebuilt only after an idle teardown |
+| Leaked connection | it never returns its permit (§5, step 6). It holds one of the 256 connection slots until the process restarts. `GET_STATS` reports the count as `leaked_connections` |
 
 ## 3. Module map, cross-module call flow
 
-`iotgt` is one crate. Its nine modules form a strict DAG; each imports
-only rows below it (exact edges in the table). The DAG used to be the
-crate graph; `tests/layering.rs` now checks it: a
-`crate::<sibling>` path outside a module's allowed set fails the test,
-as does any external-crate path in `engine`. Visibility keeps the old
-crate-private surface private: every former `pub(crate)` is
-`pub(in crate::<module>)` (the reactor's `Reactor::current`,
-`submit_op`, slab and `Op` types are reachable only inside `uring`), and
-`pub(crate)` marks only the few items one module provides to a sibling
-(the fixed-buffer and stats accessors `queue`, `backend` and `harness`
-use). `control`, `harness` and `rdma` are cargo features, all on by
-default; `rdma` links the system rdma-core and needs libclang to build.
-A frontend that wants no rdma-core takes `iotgt` with
-`default-features = false` (`iotgt-nvme` does, and turns `iotgt/rdma`
-on only from its own `rdma` feature).
+`iotgt` is one crate with nine modules. A module may import only
+modules below it.
 
-**Module map — the dependency DAG** (`iotgt::*` boxes are modules of
-this crate; the frontends are other crates or tests)
-
-```text
-frontends  ┌──────────────────────────────┐  ┌───────────────────────────────┐
-(above the │ iotgt-nvme (own repository,  │  │ blk (tests/blk_common, test   │
-library)   │ own spec): TCP and RDMA      │  │ only): Route::Any TCP, one    │
-           │ transports on this library   │  │ Queue<BlkReq, BlkReply>       │
-           └──────────────────────────────┘  └───────────────────────────────┘
-harness    ┌─────────────────────────────────────────────────────────────────┐
-           │ iotgt::harness — TargetConfig<P>, spawn(), Route, queue-thread  │
-           │ pool, control loop + ctl client (generic over Transport and its │
-           │ Config/Port/Event; names no protocol type)                      │
-           └─────────────────────────────────────────────────────────────────┘
-config     ┌─────────────────────────────────────────────────────────────────┐
-           │ iotgt::control — protocol-neutral UDS JSON control server       │
-           │ (CtlOps trait) + backend selection                              │
-           └─────────────────────────────────────────────────────────────────┘
-mid        ┌───────────────────┐
-           │ iotgt::backend    │
-           │ AnyBackend:       │
-           │ Null / Memory /   │
-           │ File (+ blkdev)   │
-           └───────────────────┘
-shared     ┌───────────────────┐  ┌───────────────────┐  ┌───────────────────┐
-           │ iotgt::queue      │  │ iotgt::stream     │  │ iotgt::rdma       │
-           │ Queue: install,   │  │ StreamSender:     │  │ (feature rdma)    │
-           │ slot tasks,       │  │ gather/ZC send    │  │ CM channel, CM    │
-           │ drain-or-leak     │  │ StreamReader:     │  │ listener<CmAdmit> │
-           │ teardown          │  │ buffered recv     │  │ CQ reap, WR/stats │
-           └───────────────────┘  └───────────────────┘  └───────────────────┘
-leaves     ┌───────────────────┐  ┌───────────────────┐  ┌───────────────────┐
-           │ iotgt::engine     │  │ iotgt::uring      │  │ iotgt::cpus       │
-           │ slotq engine,     │  │ io_uring reactor, │  │ spread_cpus:      │
-           │ BufPool, permits, │  │ op futures,       │  │ NUMA / cluster /  │
-           │ Backend trait,    │  │ mailbox,          │  │ SMT grouping      │
-           │ QueueCore<C>      │  │ QueueRuntime,     │  │                   │
-           │ (no protocol)     │  │ sendbatch         │  │                   │
-           └───────────────────┘  └───────────────────┘  └───────────────────┘
+```mermaid
+flowchart TB
+    fe["frontends: iotgt-nvme, blk (test)"] --> harness
+    harness --> control
+    harness --> cpus
+    harness --> engine
+    harness --> uring
+    control --> backend
+    control --> cpus
+    control --> engine
+    backend --> engine
+    backend --> uring
+    queue --> engine
+    queue --> uring
+    stream --> engine
+    stream --> uring
+    rdma --> engine
+    rdma --> uring
+    fe -.-> queue
+    fe -.-> stream
+    fe -.-> rdma
 ```
 
-| Module | Role | May import |
-|--------|------|------------|
-| [`harness`](../src/harness) | protocol-neutral `spawn()`, `TargetConfig<P>`, `Transport` trait + `Route`, queue-thread pool, control loop, `fork_per_port`, `ctl` client (feature `harness`) | engine, uring, cpus, control |
-| [`control`](../src/control) | protocol-neutral UDS JSON control server (`server`: `CtlOps`, `GET_STATS`) + `BackendConfig` (feature `control`) | engine, backend, cpus |
-| [`backend`](../src/backend) | storage backends (`AnyBackend`) | engine, uring |
-| [`queue`](../src/queue) | queue lifetime `Queue<C, W>`: install + pool-arena registration, one task per slot, drain-or-leak teardown | engine, uring |
-| [`stream`](../src/stream) | gather/ZC send `StreamSender`, buffered recv `StreamReader` | engine, uring |
-| [`rdma`](../src/rdma) | RDMA verbs / RDMA-CM layer: `cm` (CM channel, identifiers), `listener` (`RdmaListener<A: CmAdmit>`), `cq` (reactor-driven CQ reaping), `wr` (wr_id encoding, WR posting), `stats` (WR counters); `verbs` loopback scaffolding under `test-helpers` (feature `rdma`; §6) | engine, uring |
-| [`engine`](../src/engine) | `slotq`, `BufPool`, `ConnPermit`, `Backend` trait, limits | — (no external crate either) |
-| [`uring`](../src/uring) | reactor, op futures, mailbox, `sendbatch` | — |
-| [`cpus`](../src/cpus) | locality-aware even CPU grouping | — |
+| Module | Role | Feature | May import |
+|--------|------|---------|------------|
+| [`harness`](../src/harness) | `spawn()`, `TargetConfig<P>`, `Transport` trait, `Route`, queue-thread pool, control loop, `fork_per_port`, control client | `harness` | engine, uring, cpus, control |
+| [`control`](../src/control) | control socket server (`CtlOps`, `GET_STATS`), `BackendConfig` | `control` | engine, backend, cpus |
+| [`backend`](../src/backend) | built-in backends (`AnyBackend`) | always | engine, uring |
+| [`queue`](../src/queue) | queue lifetime `Queue<C, W>`: install, one task per slot, teardown | always | engine, uring |
+| [`stream`](../src/stream) | `StreamSender` (gather and zero-copy send), `StreamReader` (buffered receive) | always | engine, uring |
+| [`rdma`](../src/rdma) | RDMA verbs and connection manager (§6) | `rdma` | engine, uring |
+| [`engine`](../src/engine) | `slotq`, `BufPool`, `ConnPermit`, `Backend` trait, limits | always | nothing, not even an external crate |
+| [`uring`](../src/uring) | reactor, operation futures, mailbox, `sendbatch` | always | nothing |
+| [`cpus`](../src/cpus) | even CPU grouping by locality | always | nothing |
 
-- `iotgt::engine` (protocol-neutral engine) and
-  `iotgt::uring` (pure IO, no protocol) are opposite on purpose. A
-  protocol's structural model (its subsystems, namespaces, sessions)
-  lives in its frontend: the harness reaches protocol state only through
-  its `Transport`'s associated types (`Config`, `Port`, `Event`), and
-  control only through `CtlOps`.
-- `iotgt::queue` and `iotgt::stream` hold what the transports share and
-  know no protocol either: `Queue<C, W>` is generic over the command and
-  send-work types, and `StreamSender` is driven by transport closures.
-- `iotgt::rdma` is protocol-neutral the same way: CM private data moves
-  as opaque bytes, and the CM listener is generic over a `CmAdmit` rule
-  that parses a connect request's private data into the protocol's
-  request (or returns the reject private data). The protocol's
-  private-data formats and its rule live in the frontend.
-- `spread_cpus` is pure (takes a `CpuTopology`); only
-  `CpuTopology::from_sysfs()` reads sysfs.
+Rules that keep it clean:
+
+- **The library names no protocol type.** The harness reaches protocol
+  state only through the `Transport`'s associated types. `control`
+  reaches it only through `CtlOps`. `Queue<C, W>` is generic over the
+  command and send-work types. `StreamSender` is driven by transport
+  closures. `rdma` carries connection private data as opaque bytes.
+- **`tests/layering.rs` checks the table.** A `crate::<sibling>` path
+  outside the allowed set fails the test. So does any external crate in
+  `engine`.
+- **Features.** `control`, `harness` and `rdma` are on by default.
+  `rdma` links the system rdma-core and needs libclang to build. Use
+  `default-features = false` to build without it.
+- **Visibility.** Items private to a module are `pub(in crate::<module>)`.
+  `pub(crate)` marks only the few items one module gives a sibling.
 
 ### 3.1 Queue thread: the per-connection task set
 
-Each transport's `run_queue()` installs an `iotgt::queue::Queue<C, W>`:
-the `QueueCore<C>` slot engine, the transport's send list, the pool
-arena's io_uring fixed-buffer registration, and one task per slot. The
-transport reaches the engine and the send list through its own type and
-runs the rest: a recv loop and a send task (a stream transport), or one
-reap loop that does both (an RDMA transport). The tasks never call each
-other; they meet only in the queue:
+The transport's `run_queue()` installs an `iotgt::queue::Queue<C, W>`.
+The tasks of one connection never call each other. They meet only in the
+queue.
 
-```text
- recv loop ── claim_tag / await_tag, submit ──►┐
- slot tasks × sqsize (iotgt::queue)            │ QueueCore<C>
-   await_command → exec: protocol dispatch     │ + send list
-   → begin_respond → push work ───────────────►│
- send loop ◄────────── drain send list ────────┘
-   ship batch → release_tag once kernel/NIC is done with slot memory
+```mermaid
+flowchart LR
+    recv["recv loop<br/>(transport)"] -- "claim_tag / await_tag, submit" --> q
+    q["QueueCore&lt;C&gt;<br/>+ send list"] -- "await_command" --> slot["slot tasks × sqsize<br/>(iotgt::queue)"]
+    slot -- "begin_respond, push work" --> q
+    q -- "drain send list" --> send["send loop<br/>(transport)"]
+    send -- "release_tag" --> q
 ```
 
-| Seam | What crosses it |
-|------|-----------------|
-| harness → transport | `T::build_port` (once per bind), `T::ctl_ops`, `T::handshake → (Route, Conn)`, `T::run_queue(conn, on_ctx)` (`on_ctx` registers per-connection stats and the admin connection's event link) |
-| transport → uring | op futures, mailbox |
-| transport → engine | `QueueCore<C>` / `SlotArray` API; the send work type `W` is transport-owned |
-| transport → queue | `Queue::install`, `start(exec)`, `spawn_sender` (stream transports), `shutdown(unwedge, R)`, where `unwedge` is called with `Unwedge::Signal`, then `Unwedge::Abort` if the sender is stuck; `R` is the transport's resources (socket or verbs side, plus its `ConnPermit`) |
-| transport → stream | `StreamSender` / `StreamReader`, driven by transport closures |
+A stream transport runs a recv loop and a send task. An RDMA transport
+runs one reap loop that does both.
+
+| From → to | What crosses |
+|-----------|--------------|
+| harness → transport | `T::build_port`, `T::ctl_ops`, `T::handshake`, `T::run_queue(conn, on_ctx)`. `on_ctx` registers per-connection stats and the admin connection's event link |
+| transport → uring | operation futures, mailbox |
+| transport → engine | `QueueCore<C>` / `SlotArray` API. The send-work type `W` belongs to the transport |
+| transport → queue | `Queue::install`, `start(exec)`, `spawn_sender` (stream transports), `shutdown(unwedge, R)` |
+| transport → stream | `StreamSender`, `StreamReader` |
 | protocol → backend | `Backend` trait (§7) |
-| control → protocol | `CtlOps::handle` / `stats_extra`; `GET_STATS` via harness `StatsSource` closures over the mailboxes |
+| control → protocol | `CtlOps::handle`, `CtlOps::stats_extra` |
 
 ## 4. Reactor: io_uring under Tokio current-thread
 
-Each queue thread runs a `QueueRuntime`: Tokio current-thread +
-`LocalSet`, **no** Tokio IO driver or timer, and a thread-local reactor
-that owns the ring.
+Each queue thread runs a `QueueRuntime`:
+
+- Tokio current-thread plus a `LocalSet`, used only as a task scheduler.
+- **No** Tokio IO driver and no Tokio timer.
+- A thread-local reactor that owns the ring.
 
 | Topic | As built |
 |-------|----------|
-| Ring | `SINGLE_ISSUER \| DEFER_TASKRUN \| CQSIZE`; default SQ 256, CQ 1024 (multishot headroom) |
-| Op lifecycle | first poll claims a slab entry (`user_data` = key), queues the SQE (no syscall), stores the waker. A reaped CQE stores `(res, flags)` and wakes |
-| Parking | no `io_uring_enter` while tasks run. When idle, `on_thread_park` reaps, runs transport park-probes (RDMA CQ drain), then `submit_and_wait(1)` with a 1 s safety timeout. One syscall per idle→busy transition, none while saturated |
-| Poll mode | a transport can make the park hook spin with non-blocking `GETEVENTS` enters instead of sleeping (`iotgt-nvme`'s RDMA `--poll`) |
-| Timers | `IORING_OP_TIMEOUT` futures; one wait primitive. The control thread uses Tokio time |
-| Cancellation | the **slab entry**, not the future, owns kernel-visible memory. A dropped future marks its entry orphaned; the reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the terminal CQE. Gate: `tests/uring_drop_stress.rs` |
+| Ring flags | `SINGLE_ISSUER`, `DEFER_TASKRUN`, `CQSIZE`. Default SQ 256, CQ 1024 |
+| Operation lifecycle | first poll: claim a slab entry (`user_data` = its key), queue the SQE (no syscall), store the waker. On the CQE: store `(res, flags)` and wake |
+| Parking | no `io_uring_enter` while tasks run. When idle: reap, run transport park-probes (RDMA CQ drain), then `submit_and_wait(1)` with a 1 s safety timeout. So: one syscall per idle → busy change, none under full load |
+| Poll mode | a transport can make the park hook spin instead of sleep (`iotgt-nvme`'s RDMA `--poll`) |
+| Timers | `IORING_OP_TIMEOUT` futures. The control thread uses Tokio time |
+| Cancellation | the **slab entry** owns kernel-visible memory, not the future. A dropped future marks its entry orphaned. The reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the final CQE. Test: `tests/uring_drop_stress.rs` |
 
-Rejected: **tokio-uring** (no multishot recv, provided-buffer rings or
-`SEND_ZC` notification control; owned buffers fight preallocated slots;
-maintenance mode) and a **custom executor** (Tokio's scheduler is cheap
-and proven; only the wait primitive needed replacing).
+Alternatives that were rejected:
+
+| Option | Why not |
+|--------|---------|
+| tokio-uring | no multishot recv, no provided-buffer rings, no `SEND_ZC` notification control; owned buffers fight preallocated slots; maintenance mode |
+| A custom executor | Tokio's scheduler is cheap and proven. Only the wait primitive needed replacing |
 
 ## 5. Transport contract
 
-A transport plugs into the harness as an `iotgt::harness::Transport`.
-Besides the connection hooks (`bind`, `accept`, `handshake`,
-`run_queue`), it names its protocol's state, so the harness itself
-stays protocol-neutral: `Config` (carried in `TargetConfig::proto`),
-`Port` (built once per bind by `build_port`, shared by every
-connection), `Event` (control thread → admin thread, offered to each
-admin connection's `CtrlLink`), `ctl_ops` (the protocol's `CtlOps`), and
-`OWNER_KEY` (the `GET_STATS` per-queue key for `QueueStats::owner`).
+A frontend plugs in by implementing `iotgt::harness::Transport`.
 
-A transport supplies six pieces (authoritative statement):
+| Item | Kind | Purpose |
+|------|------|---------|
+| `Listener`, `Raw` | types | the listening endpoint and one accepted, not yet set up connection |
+| `Conn` | type | a connection after the handshake. It is mailed to its queue thread, so it must be `Send` |
+| `bind`, `accept` | hooks | listen and accept raw connections. `accept` must be cancel-safe |
+| `peer` | hook | the peer's name, for logs |
+| `handshake` | hook | finish setup, return `(Route, Conn)` |
+| `run_queue` | hook | serve one connection on its queue thread |
+| `Config` | type | protocol settings, carried in `TargetConfig::proto` |
+| `Port` | type | protocol state shared by all connections |
+| `build_port` | hook | build the `Port`, once per bind |
+| `Event` | type | a message from the control thread to admin connections |
+| `ctl_ops` | hook | the protocol's control operations (§9) |
+| `OWNER_KEY` | constant | the name of the owner id in per-queue stats |
 
-1. **Setup** (control thread): handshake far enough to learn the
-   routing key, then return a `Route`; the harness mails the
-   connection: `Admin` to the admin thread, `Io(n)` to IO thread
-   `n % N`, `Any` to the next IO thread round-robin. A protocol with
-   per-connection queue ids maps them to `Admin` / `Io(n)`; one without
-   (NBD, the `blk` test frontend) returns `Any`. Admission uses
-   `ConnPermit`.
-2. **Install** (queue thread): create `SlotArray<C>` + `SendList<W>`
-   and the protocol context; spawn one task per slot. All slot and
-   buffer memory is allocated here, once, on the owning thread
-   (first-touch NUMA locality). `iotgt::queue` provides this:
-   `Queue::install` allocates both and registers the pool arena as an
-   io_uring fixed buffer, the transport builds its context, and
-   `Queue::start(exec)` spawns the slot tasks.
-3. **Recv path**: get a tag. Exhaustion is **backpressure, not an
-   error**: a correct host at full depth may send command N+1 before our
-   send completion frees tag N. Intake that may block parks in
-   `await_tag` (stream transports, NBD); intake that must not uses
-   `claim_tag` and parks the command (RDMA). Then fill the slot and
-   `submit`. `submit` also marks the queue's activity (one `Cell` store,
-   no atomics); a protocol's liveness tick reads it once per tick with
-   `take_activity`, so every submit path counts as traffic. A
-   per-command error calls `respond_receiving` and pushes an error item;
-   a protocol violation terminates the connection (the protocol's
-   termination message, then close). Never a panic or silent drop.
-4. **Slot task**: `await_command` → dispatch → `begin_respond` → push
-   `W`. `iotgt::queue` runs this loop; the transport supplies `exec`
-   (dispatch, then build `W`). Only the slot task calls `begin_respond`;
-   it decrements the `executing` counter that gates teardown.
-   `begin_respond` and `respond_receiving` return `bool`: on `false`
-   (refused) the caller pushes no send work.
-   Every transition is state-checked in release builds too: an illegal
-   one (double `release_tag`, `begin_respond` outside `Executing`, ...)
-   is **refused** (no state or counter change; a refused `claim_tag` has
-   already popped the tag, unreachable today since freelisted tags are
-   always `Free`) and poisons the
-   array (`SlotArray::violation`, first one sticky; `await_tag` returns
-   `None`). Each transport notices it and closes the connection with an
-   `error!` log (no protocol error reply: the host did nothing wrong).
-5. **Send path**: drain and ship, then **`release_tag` only when the
-   kernel or NIC no longer reads slot memory**: at the send CQE (copy),
-   the ZC notification (`SENDMSG_ZC`), or the SEND completion (RDMA).
-   This is the memory-safety line.
-6. **Teardown**: stop intake (the transport closes its protocol
-   context) → close the buffer pool (a read parked on a full pool
-   fails with `ABORT_QUEUE`: the pages it waits for belong to responses
-   that only the send path frees, and that path is dead or about to be
-   aborted) → wait for `executing` = 0
-   → `SendList::close` + unwedge (TCP shuts the socket down) → join the
-   send task (drain work and ZC notifications; if it is still running
-   after a tenth of the budget, unwedge again: TCP aborts the
-   connection, which purges unacked zero-copy data) → free. Each wait has a time budget; if a
-   backend or send never finishes, leak rather than use-after-free. The
-   transport stops intake; `Queue::shutdown(unwedge, R)` (`iotgt::queue`)
-   does the rest, and frees the transport's resources `R` (TCP: socket +
-   permit; RDMA: verbs resources + permit) only after a clean drain. A
-   timeout or a send-task panic leaks the queue and `R` instead, and so
-   does dropping a started queue without `shutdown`.
+A transport does six things. This list is the authoritative statement.
 
-The §1/§2 invariants hold for every transport: no steady-state
-allocation, locks or atomic RMW on the IO path; mailbox-only entry;
-reactor cancellation safety. How `iotgt-nvme`'s two transports fill in
-each piece is in [its spec](https://github.com/io-target/iotgt-nvme/blob/main/docs/architecture.md).
+**1. Setup (control thread).** Handshake far enough to learn the routing
+key, then return a `Route` (§2). A protocol without queue ids returns
+`Any`. Admission is counted with a `ConnPermit`.
+
+**2. Install (queue thread).** `Queue::install` allocates the slots, the
+send list and the buffer pool, and registers the pool as an io_uring
+fixed buffer. `Queue::start(exec)` spawns one task per slot. All memory
+is allocated here, once, on the owning thread (NUMA first-touch).
+
+**3. Receive.** Get a tag, fill the slot, call `submit`.
+
+| Case | What to do |
+|------|------------|
+| No free tag | this is **backpressure, not an error**. A correct host at full depth may send command N+1 before the send completion frees tag N |
+| Intake may block (stream transports) | park in `await_tag` |
+| Intake must not block (RDMA) | use `claim_tag` and park the command |
+| A command is bad | `respond_receiving`, then push an error reply |
+| The host breaks the protocol | send the protocol's termination message, then close. Never panic, never drop silently |
+
+`submit` also marks the queue active (one `Cell` store). A protocol's
+liveness timer reads it with `take_activity`.
+
+**4. Slot task.** `await_command` → run the command → `begin_respond` →
+push the send work `W`. `iotgt::queue` runs this loop. The transport
+supplies `exec`.
+
+- Only the slot task calls `begin_respond`.
+- `begin_respond` and `respond_receiving` return `bool`. On `false`, push
+  no send work.
+- Every state change is checked, in release builds too. An illegal one
+  (for example a double `release_tag`) is **refused** and poisons the
+  slot array (`SlotArray::violation`; the first one is kept). A parked
+  `await_tag` then returns `None`. The transport closes the connection
+  and logs an error. It sends no protocol error: the host did nothing
+  wrong.
+
+**5. Send.** Drain the send list and ship. Then call `release_tag`
+**only when the kernel or NIC no longer reads slot memory**:
+
+| Send kind | Release at |
+|-----------|------------|
+| Copy send | the send CQE |
+| Zero-copy send (`SENDMSG_ZC`) | the zero-copy notification |
+| RDMA | the SEND completion |
+
+This is the memory-safety line.
+
+**6. Teardown.** The transport stops intake. `Queue::shutdown(unwedge, R)`
+does the rest. `R` is the transport's resources: socket or verbs
+objects, plus the `ConnPermit`.
+
+```mermaid
+flowchart LR
+    a["stop intake"] --> b["close buffer pool"]
+    b --> c["wait: executing = 0"]
+    c --> d["close send list,<br/>unwedge (Signal)"]
+    d --> e["wait: send task ended<br/>and executing = 0"]
+    e --> f["free R"]
+    e -. "sender still running" .-> g["unwedge (Abort)"]
+    g --> e
+    e -. "time budget used up,<br/>or send task panicked" .-> leak["leak queue and R"]
+```
+
+| Point | Detail |
+|-------|--------|
+| Closing the pool | a `lease_await` that cannot be served at once returns `false`, and the frontend fails the command (`iotgt-nvme`: `ABORT_QUEUE`). The pages it would wait for can no longer be freed |
+| Unwedge | `Signal` first (TCP: shut the socket down). If the sender is still running after a tenth of the budget, `Abort` (TCP: abort the connection, which drops unacknowledged zero-copy data) |
+| Leak, not use-after-free | each wait has a time budget. If a backend or a send never finishes, the queue and `R` are leaked. The same happens if the send task panics, or a started queue is dropped without `shutdown` |
+| When it is decided | once, after the last wait. A timeout on the first wait still goes on to `Signal` and the second wait |
+| Counting a leak | the transport does it: on `Teardown::Leaked` it calls `iotgt::engine::permit::record_leaked_connection()` (or `ConnPermit::leak()`) |
+| Cost of a leak | see "Leaked connection" in §2.1 |
+
+How `iotgt-nvme`'s two transports fill in each step is in
+[its spec](https://github.com/io-target/iotgt-nvme/blob/main/docs/architecture.md).
 
 ### 5.1 NBD on the refactored base
 
-NBD (`iotgt-nbd`, not built) needs no `iotgt-nvme` code: `C = NbdCmd`
-(flags, type, cookie, offset, length), `W = NbdReply` (cookie, error,
-data_len). The cookie is stored in the slot and echoed (no lookup map).
-Depth is server-chosen, so `await_tag` parks the recv loop. Write payload
-follows the 28-byte request header (no separate data solicitation);
-large tails use `StreamReader`'s direct-to-slot path. Reads use
-`GatherBatch` with a 16-byte reply header. Setup is fixed-newstyle
-negotiation on the control thread. The smallest working frontend of this
-shape is the test-only "blk" protocol in `tests/blk_common/` (a
-`Route::Any` TCP transport, a `Queue<BlkReq, BlkReply>`, `StreamReader`
-intake, in-order replies from owned-buffer sends, its own control op),
-run end to end by `tests/blk_frontend.rs`.
+NBD (`iotgt-nbd`) is not built. This is how it would map, as an example
+of a second protocol:
+
+| Piece | NBD |
+|-------|-----|
+| Command `C` | `NbdCmd`: flags, type, cookie, offset, length |
+| Send work `W` | `NbdReply`: cookie, error, data length |
+| Request id | the cookie, stored in the slot and echoed |
+| Depth | chosen by the server, so the recv loop parks in `await_tag` |
+| Write data | follows the 28-byte request header; large tails use `StreamReader`'s direct-to-slot path |
+| Read reply | `GatherBatch` with a 16-byte reply header |
+| Setup | fixed-newstyle negotiation on the control thread; `Route::Any` |
+
+**The smallest working frontend** is the test-only `blk` protocol in
+`tests/blk_common/`, run end to end by `tests/blk_frontend.rs`. Read it
+first if you want to write a frontend.
 
 ## 6. RDMA verbs/CM layer (`iotgt::rdma`, feature `rdma`)
 
-**Why not `ibverbs-sys` / `rdma-sys`?** Neither builds on the dev
-boxes: `ibverbs-sys` vendors rdma-core via cmake and needs libnl dev
-packages; `rdma-sys` pins a bindgen too old for current headers.
+| Submodule | Job |
+|-----------|-----|
+| `cm` | connection manager channel and identifiers |
+| `listener` | `RdmaListener<A: CmAdmit>`: accepts or rejects connect requests |
+| `cq` | completion queue reaping, driven by the reactor |
+| `wr` | `wr_id` encoding, work request posting |
+| `stats` | work request counters |
+| `verbs` | loopback helpers for tests (`test-helpers`) |
 
-**[`sideway`](https://github.com/RDMA-Rust/sideway)** (pinned `=0.4.3`)
-links the system rdma-core via pkg-config with a current bindgen. It
-covers verbs: device, PD, MR, CQ + completion channel, RC QP.
+`CmAdmit` is the protocol's rule: it parses a connect request's private
+data, and returns either the protocol's request or the reject data.
 
-sideway's CM API cannot read CONNECT_REQUEST private data (which carries
-the protocol's connect request), reply with private data, or `reject`.
-So `iotgt::rdma::cm` calls librdmacm through **`rdma-mummy-sys`**,
-sideway's own FFI layer (the types unify). It also supplies the CQ-event
-calls sideway does not wrap (req_notify / get_cq_event / ack). `cm`
-copies sideway's names, so it can move back once sideway gains
-`Event::private_data()`, `ConnectionParameter::setup_private_data`,
-`Identifier::reject`, `setup_send_with_inv`, and access to an existing
-`DeviceContext`.
+**Which crates, and why.**
+
+| Crate | Used for | Note |
+|-------|----------|------|
+| [`sideway`](https://github.com/RDMA-Rust/sideway) (pinned `=0.4.3`) | verbs: device, PD, MR, CQ, completion channel, RC QP | links the system rdma-core through pkg-config |
+| `rdma-mummy-sys` | librdmacm calls and CQ-event calls (`req_notify`, `get_cq_event`, `ack`) | sideway's own FFI layer, so the types match |
+| `ibverbs-sys`, `rdma-sys` | not used | neither builds on the dev boxes |
+
+`cm` calls librdmacm directly because sideway's CM API cannot read
+connect-request private data, reply with private data, or reject. `cm`
+copies sideway's names, so it can move back when sideway gains those
+calls.
 
 | Raw seam | Where |
 |----------|-------|
-| cm_id `ibv_context` → sideway `DeviceContext` (layout-asserted transmute; reason for the exact pin) | `Identifier::get_device_context()` |
+| cm_id `ibv_context` → sideway `DeviceContext` (a layout-checked transmute; the reason for the exact pin) | `Identifier::get_device_context()` |
 | CM QP attributes: `rdma_init_qp_attr`, applied with raw `ibv_modify_qp` | `get_qp_attr` |
-| `SEND_WITH_INV` when the protocol asks for remote invalidation | `iotgt::rdma::wr::wr_send_with_inv` |
+| `SEND_WITH_INV`, when the protocol asks for remote invalidation | `iotgt::rdma::wr::wr_send_with_inv` |
 
-How `iotgt-nvme`'s NVMe/RDMA transport drives this layer (CM thread,
-QP/CQ sizing, the queue pipeline) is in its
+How `iotgt-nvme` drives this layer is in its
 [`nvme-rdma.md`](https://github.com/io-target/iotgt-nvme/blob/main/docs/nvme-rdma.md).
 
 ## 7. Backend trait
 
-`iotgt::engine::Backend` (`Send + Sync`; IO methods return `impl Future`):
+`iotgt::engine::Backend` is the storage interface. It is `Send + Sync`,
+and its IO methods return `impl Future`.
 
 | Method | Purpose |
 |--------|---------|
-| `block_shift()`, `nr_blocks()` | probed LBA size and capacity |
-| `topology()` | physical block, io_min, io_opt, discard granularity, for the protocol to report to hosts |
+| `block_shift()`, `nr_blocks()` | block size and capacity |
+| `topology()` | physical block, `io_min`, `io_opt`, discard granularity |
 | `read`, `write` | one buffer |
-| `read_segs`, `write_segs` (`unsafe fn`: caller guarantees buffer validity until completion or teardown quiesce) | vectored over pool segments; `buf_index` selects `_FIXED` ops. Default: one op per segment |
-| `flush`, `discard`, `write_zeroes` | as named; `discard` defaults to an accepted no-op |
+| `read_segs`, `write_segs` | several pool segments. `unsafe`: the caller keeps the buffers valid until completion or, if the future is dropped early, until queue teardown has drained. `buf_index` selects `_FIXED` operations. Default: one `read` / `write` per segment |
+| `flush`, `discard`, `write_zeroes` | as named. `discard` defaults to an accepted no-op |
 
-The trait is open: nothing in `engine`, `queue` or `harness` names a
-backend type, and the frontend owns its backends and calls them from its
-slot tasks. Because the IO methods return `impl Future`, the trait is not
-dyn-compatible, so stores of different kinds are dispatched through a
-closed enum. `AnyBackend` is that enum for the built-in kinds, and what
-`control::server::build_backend` returns. A frontend with a backend of its
-own wraps `AnyBackend` in an enum of its own and forwards every method,
-the defaulted ones included (`examples/custom_backend.rs`).
+**The trait is open.** Nothing in `engine`, `queue` or `harness` names a
+backend type. The frontend owns its backends and calls them from its
+slot tasks.
 
-Built-in backends (`AnyBackend`): `Null`, `Memory` (tests), `File` (regular
-files and block devices, one implementation). All disk ops run on the
-owning queue thread's ring. `File` details:
+**Dispatch is by enum.** The trait is not dyn-compatible, because the IO
+methods return `impl Future`. `AnyBackend` is the enum of built-in kinds.
+A frontend with its own backend wraps `AnyBackend` in its own enum and
+forwards every method (`examples/custom_backend.rs`).
+
+| Built-in backend | Use |
+|------------------|-----|
+| `Null` | discards writes, returns zeros; for benchmarks |
+| `Memory` | tests |
+| `File` | regular files and block devices, one implementation |
+
+All disk operations run on the owning queue thread's ring. `File`
+details:
 
 | Topic | As built |
 |-------|----------|
-| IO | `READV`/`WRITEV` (`_FIXED` for registered-pool leases), one iovec per segment |
-| Direct IO | one fd opened `O_DIRECT`, decided at open. Recv ring off: kept whenever the open succeeds. Ring on: only if `STATX_DIOALIGN` memory alignment ≤ 4 B (ring payloads are 4-byte aligned) |
-| Fallback | buffered + `RWF_DONTCACHE`, then plain buffered (tmpfs, pre-6.14) |
-| LBA size | bdev `BLKSSZGET`; file `STATX_DIOALIGN` offset alignment, else `st_blksize` ≤ 4 KiB; floor 512 B |
-| Topology | bdev `BLKPBSZGET`/`BLKIOMIN`/`BLKIOOPT` + sysfs discard granularity |
-| Flush / Discard / Write Zeroes | `FSYNC` / punch-hole (file), `BLOCK_URING_CMD_DISCARD` (bdev) / `FALLOCATE` zero-range chain |
+| IO | `READV` / `WRITEV` (`_FIXED` for registered-pool leases), one iovec per segment |
+| Direct IO | one fd opened `O_DIRECT`, decided at open. With the receive ring off: kept whenever the open succeeds. With it on: only if the `STATX_DIOALIGN` memory alignment is ≤ 4 bytes |
+| Fallback | buffered with `RWF_DONTCACHE`, then plain buffered (tmpfs, kernels before 6.14) |
+| Block size | block device: `BLKSSZGET`. File: `STATX_DIOALIGN` offset alignment, else `st_blksize` up to 4 KiB. Minimum 512 bytes |
+| Topology | block device: `BLKPBSZGET`, `BLKIOMIN`, `BLKIOOPT`, sysfs discard granularity |
+| Flush | `FSYNC` |
+| Discard | punch-hole (file), `BLOCK_URING_CMD_DISCARD` (block device) |
+| Write zeroes | `FALLOCATE` zero-range chain |
 
-No IOPOLL: a polled ring cannot carry socket ops (a second IOPOLL ring
-is on the roadmap).
+There is no IOPOLL: a polled ring cannot carry socket operations.
 
 ## 8. Buffer strategy
 
-| Concern | As built |
-|---------|----------|
-| Slot buffers | per-queue `BufPool` ([`pool.rs`](../src/engine/pool.rs)): one arena (`TargetConfig::queue_buf_bytes`; `DEFAULT_POOL_MB` = 8 MiB; 4 KiB pages), coalescing allocator; one contiguous run if it fits, else ≤ `MAX_SEGS` (32) runs. A command leases exactly its size, at most `MAX_TRANSFER_BYTES` (128 KiB), until `release_tag`. Smaller than depth × that maximum on purpose. Registered as an io_uring fixed buffer (and an MR on RDMA) |
-| Lease calls | `lease_await` parks until pages free (refused once teardown closes the pool); `lease_or_owned` falls back to a heap buffer and never blocks the recv loop; `try_lease` never waits (the caller parks the command) |
-| Recv / send | the stream harness: [`stream-reader.md`](stream-reader.md) (scratch recv, direct-to-slot tails, provided-buffer ring) and [`stream-sender.md`](stream-sender.md) (gather `SENDMSG`, `SENDMSG_ZC`) |
-| Deferred | RECV_ZC (zcrx; needs NIC header-data split), bundles, IOPOLL ring |
+Each queue has one buffer pool, `BufPool`
+([`pool.rs`](../src/engine/pool.rs)).
 
-Which lease call each command class uses is the frontend's choice
-(`iotgt-nvme`: [its spec](https://github.com/io-target/iotgt-nvme/blob/main/docs/architecture.md), §6).
+| Property | Value |
+|----------|-------|
+| Size | `TargetConfig::queue_buf_bytes`, default 8 MiB (`DEFAULT_POOL_MB`) |
+| Page | 4 KiB |
+| One lease | exactly the command's size, at most 128 KiB (`MAX_TRANSFER_BYTES`) |
+| Shape | one contiguous run if it fits, else up to 32 runs (`MAX_SEGS`) |
+| Held until | `release_tag` |
+| Registered as | an io_uring fixed buffer, and a memory region on RDMA |
+
+The pool is smaller than depth × maximum transfer on purpose. When it is
+full, a command waits. Three ways to lease:
+
+| Call | When the pool is full |
+|------|-----------------------|
+| `lease_await` | waits for pages (fails once teardown closes the pool) |
+| `lease_or_owned` | falls back to a heap buffer; never blocks the recv loop |
+| `try_lease` | returns at once; the caller parks the command |
+
+Which call each command uses is the frontend's choice.
+
+| Related | Where |
+|---------|-------|
+| Receive buffers (scratch, direct-to-slot, provided-buffer ring) | [`stream-reader.md`](stream-reader.md) |
+| Send (gather `SENDMSG`, `SENDMSG_ZC`) | [`stream-sender.md`](stream-sender.md) |
+| Not built yet | zero-copy receive (zcrx), bundles, an IOPOLL ring |
 
 ## 9. Control plane
 
-**Control socket**: Unix socket, newline-delimited JSON, at
-`TargetConfig::control_socket` (owner-only, mode 0600; a live socket
-already at the path is refused). Client: `iotgt::harness::ctl_request`
-sends one request line and returns the reply; a frontend's binary wraps
-it in its own subcommands.
+The control socket is how an operator talks to a running target.
 
-`iotgt::control` owns the socket and `GET_STATS` (per-thread snapshots
-plus `leaked_connections`); any other op goes to the protocol's
-`CtlOps::handle`, and an op it does not know is answered `bad request:
-unknown op '<op>'`. The harness builds the server state from the
-transport (`Transport::ctl_ops`); `CtlOps::stats_extra` lets the
-protocol add its own top-level fields to the `GET_STATS` reply. Each
-queue in a thread's `GET_STATS` snapshot reports its queue id (`qid`)
-and its owner id under the transport's `OWNER_KEY`.
+| Property | Value |
+|----------|-------|
+| Kind | Unix socket, one JSON object per line |
+| Path | `TargetConfig::control_socket`; `None` = no socket |
+| Access | owner only (mode 0600). A live socket already at the path is refused |
+| Client | `iotgt::harness::client::ctl_request`: send one line, return the reply |
 
-| Op | Effect |
-|----|--------|
-| `GET_STATS` | per-thread snapshot, optional `clear`; each thread reports `fixed_bufs_free` (free io_uring fixed-buffer registrations on that thread; `null` while the pool is down); top-level `leaked_connections`: connections leaked since start, each holding a connection slot until restart (not cleared) |
-| anything else | the protocol's `CtlOps::handle` |
+| Operation | Handled by | Effect |
+|-----------|------------|--------|
+| `GET_STATS` | the library | per-thread snapshot; optional `clear` |
+| anything else | the protocol's `CtlOps::handle` | protocol-defined. An unknown one is answered `bad request: unknown op '<op>'` |
 
-Stats use no shared counters. `QueueStats` (per queue) and
-`ReactorStats` (enters, parks, SQEs, CQEs) are `Cell`s written only by
-their thread. `GET_STATS` sends a oneshot-reply message to each mailbox
-(500 ms timeout per thread); each thread snapshots, then clears if asked.
+What `GET_STATS` returns:
 
-**Several ports**: `iotgt::harness::fork_per_port` forks one process per
-port before any thread exists (fork is only safe single-threaded; it
-errors otherwise); each child dies with its parent (`PDEATHSIG`).
+| Field | Meaning |
+|-------|---------|
+| `threads` | one snapshot per queue thread. A dead thread's entry is `{"error": "thread unresponsive"}` |
+| per thread, per queue | the queue id (`qid`) and the owner id under the transport's `OWNER_KEY` |
+| per thread `fixed_bufs_free` | free io_uring fixed-buffer registrations; `null` while the pool is down |
+| `leaked_connections` | connections leaked since start; never cleared |
+| extra fields | added by the protocol through `CtlOps::stats_extra`. `threads` and `leaked_connections` are reserved names |
+
+**Stats use no shared counters.** `QueueStats` and `ReactorStats` are
+`Cell`s written only by their own thread. `GET_STATS` mails a request to
+each queue thread (500 ms timeout each). Each thread snapshots, then
+clears if asked.
+
+**Several ports.** `iotgt::harness::fork_per_port` forks one process per
+port beyond the first; the caller keeps the first. It must run before any thread exists, and returns an error
+otherwise. Each child dies with its parent (`PDEATHSIG`).
 
 ## 10. CPU affinity and NUMA
 
-`TargetConfig::pin_threads` (`iotgt-nvme`: on by default, `--no-pin`
-turns it off).
+Controlled by `TargetConfig::pin_threads`.
 
-- `spread_cpus` (`iotgt::cpus`, original algorithm) splits all possible
-  CPUs into even groups by NUMA / cluster / SMT. Nodes get groups by
-  largest remainder of present-CPU weight; inside a node, CPUs go in
-  cluster-major SMT order, present CPUs first. Same locality as the
-  kernel's managed-IRQ spreading (a host driver's per-CPU queues), not
-  bit-identical.
-- One group per IO thread; the thread pins to the group's first online
-  CPU. No online CPU or no sysfs → unpinned, with a warning. Each IO
-  thread's group reaches the protocol's control ops
-  (`Transport::ctl_ops`, as a kernel cpulist), so a frontend can show
-  it and NIC IRQs can be steered.
+| Step | What happens |
+|------|--------------|
+| 1. Group | `spread_cpus` (`iotgt::cpus`) splits all possible CPUs into N even groups by NUMA node, cluster and SMT sibling |
+| 2. Pin | each IO thread gets one group and pins to its first online CPU |
+| 3. Report | each group reaches the protocol's control operations as a kernel cpulist, so NIC interrupts can be steered to match |
+| 4. Fallback | no online CPU or no sysfs: the thread runs unpinned, with a warning |
+
+- The grouping gives the same locality as the kernel's managed-IRQ
+  spreading, but is not bit-identical.
 - With a fixed `Route::Io(n)` mapping, a host's per-CPU queues meet
-  matching target cores. Memory is first-touch on the owning thread.
+  matching target cores.
+- Memory is first-touch on the owning thread.
+- `spread_cpus` is a pure function of a `CpuTopology`. Only
+  `CpuTopology::from_sysfs()` reads sysfs.
 
 ## 11. Testing strategy
 
 | Layer | What |
 |-------|------|
 | Unit | per module (`cargo test`) |
-| Layering | module DAG and an external-crate-free `engine` (`tests/layering.rs`); every feature combination builds warning-free (CI) |
-| Reactor | `tests/uring_*.rs`, incl. `uring_drop_stress.rs` |
-| Queue / stream | `tests/queue_lifecycle.rs` (drain-or-leak teardown), `tests/stream_reader.rs`, `tests/backend_file_backend.rs` |
-| Frontend | `tests/blk_frontend.rs`: the `blk` test protocol end to end over the harness, queue and control plane, with no NVMe code |
-| RDMA | `rxe_` loopback tests in the lib harness (verbs loopback, CQ reaping), run inside a VM by `iotgt-nvme`'s [`testing/run_rdma_loopback.sh`](https://github.com/io-target/iotgt-nvme/blob/main/testing/run_rdma_loopback.sh) |
+| Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
+| Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
+| Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/backend_file_backend.rs` |
+| Frontend | `tests/blk_frontend.rs`: the `blk` protocol end to end, with no NVMe code |
+| RDMA | `rxe_` loopback tests, run inside a VM by `iotgt-nvme`'s [`testing/run_rdma_loopback.sh`](https://github.com/io-target/iotgt-nvme/blob/main/testing/run_rdma_loopback.sh) |
 
-The library has no VM suite of its own yet; [`testing/`](../testing/README.md)
-holds a copy of the project-independent VM runner for when it does.
+The library has no VM suite of its own yet. [`testing/`](../testing/README.md)
+holds a copy of the VM runner for when it does.
 
 ## 12. Milestones
 
-Numbering is shared with the target's milestone table in `iotgt-nvme`'s
-[`docs/architecture.md`](https://github.com/io-target/iotgt-nvme/blob/main/docs/architecture.md);
-these are the library's.
+Numbers are shared with `iotgt-nvme`'s milestone table. These are the
+library's.
 
 | # | Deliverable | Status |
 |---|-------------|--------|
-| M0 | workspace + this doc | done |
-| M1 | `iotgt::uring` reactor | done — echo 0.065 syscalls/op |
-| M11 | transport-abstraction refactor | done — `slotq`, generic `QueueCore<C>`, contract §5 |
-| M12 | shared send harness | done — `StreamSender` |
-| M13 | shared recv byte-source | done — `StreamReader` |
-| M14 | multi-transport harness | done — `iotgt::harness` + `Transport` trait |
+| M0 | workspace + this document | done |
+| M1 | `iotgt::uring` reactor | done (echo: 0.065 syscalls per operation) |
+| M11 | transport abstraction: `slotq`, `QueueCore<C>`, the contract of §5 | done |
+| M12 | shared send path: `StreamSender` | done |
+| M13 | shared receive path: `StreamReader` | done |
+| M14 | multi-transport harness: `iotgt::harness`, `Transport` | done |
 
-Landed after M17: the NVMe target model, control ops and RDMA protocol
-pieces moved out to `iotgt-nvme`; the library is one crate with
-features `control`, `harness`, `rdma`, and the `blk` test frontend runs
-it with no NVMe code.
+After M17 the NVMe code moved out to `iotgt-nvme`, and the library
+became one crate.
 
 ## 13. Risks
 
 | Risk | Mitigation |
 |------|-----------|
-| Reactor orphan / lost wakeup | `uring_drop_stress.rs`; 1 s park backstop |
-| io-uring crate gaps | feature probe (`iotgt::uring::probe`) |
-| DEFER_TASKRUN park subtleties | `examples/echo.rs` strace probe; non-`Send` handles enforce the mailbox rule |
+| Reactor orphan or lost wakeup | `uring_drop_stress.rs`; the 1 s park timeout |
+| Gaps in the io-uring crate | feature probe (`iotgt::uring::probe`) |
+| `DEFER_TASKRUN` park subtleties | `examples/echo.rs` strace probe; non-`Send` handles enforce the mailbox rule |
