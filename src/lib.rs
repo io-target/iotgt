@@ -148,6 +148,18 @@ pub mod uring;
 /// ```compile_fail,E0603
 /// use iotgt::uring::bufring::RecvChunk;
 /// ```
+///
+/// Releasing a recv-ring borrow is `unsafe`, on the ring and through the
+/// engine's `RingProvider` seam: an extra release hands the buffer back to
+/// the kernel while a write still reads it.
+///
+/// ```compile_fail,E0133
+/// fn f(ring: &iotgt::uring::bufring::BufRing) { ring.release(0); }
+/// ```
+///
+/// ```compile_fail,E0133
+/// fn f(p: &dyn iotgt::engine::pool::RingProvider) { p.release(0); }
+/// ```
 #[cfg_attr(
     feature = "control",
     doc = r#"

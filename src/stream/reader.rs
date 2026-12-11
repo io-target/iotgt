@@ -470,7 +470,8 @@ mod tests {
             );
 
             // Releasing the borrow must now flush the deferred provide.
-            ring.release(bid0);
+            // SAFETY: gives up the borrow taken above; nothing uses bid0.
+            unsafe { ring.release(bid0) };
             assert_eq!(
                 ring.kernel_provided_count(bid0),
                 1,

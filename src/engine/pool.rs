@@ -59,7 +59,14 @@ pub trait RingProvider {
     /// the backend can `WRITE_FIXED` straight from ring memory.
     fn buf_index(&self, bid: u16) -> Option<u16>;
     /// Release one borrow of sub-buffer `bid` (a retained write finished).
-    fn release(&self, bid: u16);
+    ///
+    /// # Safety
+    ///
+    /// The call must give up one borrow of `bid` that the caller holds and
+    /// has not released yet, and nothing may use the region that borrow
+    /// pinned afterwards. [`SlotData`]'s drop makes this call for the borrow
+    /// [`SlotData::ring`] handed it.
+    unsafe fn release(&self, bid: u16);
 }
 
 /// A command's data buffer, as a (possibly scattered) segment list.
@@ -107,7 +114,9 @@ impl Drop for SlotData {
     fn drop(&mut self) {
         match &self.owner {
             Owner::Pool(pool) => pool.free_segs(&self.segs[..self.nsegs as usize]),
-            Owner::Ring { provider, bid } => provider.release(*bid),
+            // SAFETY: `SlotData::ring`'s caller handed this value one borrow
+            // of `bid`, released only here; the segments die with `self`.
+            Owner::Ring { provider, bid } => unsafe { provider.release(*bid) },
             Owner::Empty | Owner::Owned(_) => {}
         }
     }
@@ -146,8 +155,11 @@ impl SlotData {
     /// (`provider`-side `borrow(bid)`); the matching release runs on drop.
     ///
     /// # Safety
-    /// `ptr..ptr+len` must be a valid region of sub-buffer `bid` that the
-    /// `provider`'s borrow keeps alive for this `SlotData`'s whole lifetime.
+    /// The caller hands this `SlotData` one borrow of `bid` that it holds and
+    /// will not release itself: the drop releases it through
+    /// [`RingProvider::release`]. `ptr..ptr+len` must be a valid region of
+    /// sub-buffer `bid` that this borrow keeps alive for this `SlotData`'s
+    /// whole lifetime.
     pub unsafe fn ring(
         provider: Rc<dyn RingProvider>,
         bid: u16,
@@ -754,7 +766,7 @@ mod tests {
             fn buf_index(&self, _bid: u16) -> Option<u16> {
                 self.idx
             }
-            fn release(&self, bid: u16) {
+            unsafe fn release(&self, bid: u16) {
                 self.released.set(Some(bid));
             }
         }
@@ -763,7 +775,8 @@ mod tests {
             idx: Some(3),
         });
         let mut buf = vec![0u8; 4096];
-        // SAFETY: `buf` outlives `d` below.
+        // SAFETY: `buf` outlives `d` below; the mock's borrow is notional,
+        // and `d` is its only releaser.
         let d = unsafe {
             SlotData::ring(
                 Rc::clone(&provider) as Rc<dyn RingProvider>,

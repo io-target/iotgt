@@ -210,7 +210,7 @@ alone makes the other calls:
 |---|---|---|
 | `recv_off(bid)` / `recv_advance(bid, len)` | crate | Where the next chunk of `bid` starts |
 | `recv_done(bid)` | crate | Reader is done with `bid`. Re-provide now if no borrows, else mark `awaiting` |
-| `borrow(bid)` / `release(bid)` | public | A retained write holds `bid`. The last `release` re-provides if `awaiting` |
+| `borrow(bid)` / `release(bid)` | public; `release` is `unsafe` | A retained write holds `bid`. The last `release` re-provides if `awaiting` |
 | `provide_gen()` / `wait_for_provide(since)` | crate | Park the reader until a buffer comes back |
 
 ### 4.2 `fill` in ring mode
@@ -260,6 +260,13 @@ Which payloads qualify is the transport's rule (`iotgt-nvme`:
 The borrow is released when the slot's data drops at `release_tag`. It
 goes through the `RingProvider` handle, so `iotgt::engine` does not
 depend on `iotgt::uring`.
+
+`BufRing::release` and `RingProvider::release` are `unsafe`. Each call
+must give up a borrow the caller holds, because an extra release hands
+the buffer back to the kernel while a write still reads it.
+`SlotData::ring` takes the borrow over, and its drop makes the one
+release, so a transport writes `unsafe` only inside its
+`RingProvider::release`, where it forwards to `BufRing::release`.
 
 ## 5. Invariants
 

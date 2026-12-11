@@ -384,7 +384,10 @@ impl BufRing {
     }
 
     /// A write begins borrowing buffer `bid`; it will not return to the
-    /// kernel until released.
+    /// kernel until released. Each borrow needs exactly one
+    /// [`release`](Self::release); a ring-backed
+    /// [`SlotData`](crate::engine::pool::SlotData) owns one and releases it
+    /// on drop.
     pub fn borrow(&self, bid: u16) {
         let i = (bid & BUF_MASK) as usize;
         self.pending[i].set(self.pending[i].get() + 1);
@@ -392,7 +395,15 @@ impl BufRing {
 
     /// A borrowing write finished. Returns the buffer to the kernel once the
     /// recv loop is also done with it and no borrows remain.
-    pub fn release(&self, bid: u16) {
+    ///
+    /// # Safety
+    ///
+    /// The call must give up one [`borrow`](Self::borrow) of `bid` that the
+    /// caller holds and has not released yet, and nothing may use the region
+    /// that borrow pinned afterwards. An extra release hands the buffer back
+    /// to the kernel while a write still reads it, and the kernel then
+    /// refills those bytes.
+    pub unsafe fn release(&self, bid: u16) {
         let i = (bid & BUF_MASK) as usize;
         debug_assert!(
             self.pending[i].get() > 0,
@@ -658,9 +669,11 @@ mod tests {
                 0,
                 "must not be re-provided yet"
             );
-            ring.release(0); // 1 borrow left
+            // SAFETY: gives up the first of the two borrows above.
+            unsafe { ring.release(0) }; // 1 borrow left
             assert_eq!(ring.kernel_provided_count(0), 0);
-            ring.release(0); // last borrow -> provide now
+            // SAFETY: gives up the second; nothing uses the buffer.
+            unsafe { ring.release(0) }; // last borrow -> provide now
             assert_eq!(ring.kernel_provided_count(0), 1);
         });
     }
@@ -691,7 +704,8 @@ mod tests {
             // released — i.e. it cycles back to the kernel (one provide, gen++).
             ring.borrow(0);
             ring.recv_done(0); // deferred (borrow held): no provide yet
-            ring.release(0); // last borrow drops -> kernel_provide, gen++
+            // SAFETY: gives up the borrow above; nothing uses the buffer.
+            unsafe { ring.release(0) }; // last borrow drops -> kernel_provide, gen++
 
             // Recv only NOW observes the already-queued ENOBUFS. The buffer is
             // already back, so the park must resolve immediately.
