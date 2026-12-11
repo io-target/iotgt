@@ -54,8 +54,10 @@ core_affinity = { version = "0.8", optional = true }
 # 0.4.3) — revisit `Identifier::get_device_context` on any upgrade.
 sideway = { version = "=0.4.3", optional = true }
 # Raw FFI for the CQ-event calls sideway does not wrap (req_notify/get/ack);
-# pinned to sideway's version so the ibv_cq / ibv_comp_channel types unify.
-rdma-mummy-sys = { version = "0.2.4", optional = true }
+# the same 0.2 line sideway uses, so the ibv_cq / ibv_comp_channel types
+# unify. At least 0.2.5: its bindgen (0.72) generates correct bindings
+# with libclang >= 22, which 0.2.4's (0.66) did not.
+rdma-mummy-sys = { version = "0.2.6", optional = true }
 os_socketaddr = { version = "0.2", optional = true }
 
 [dev-dependencies]

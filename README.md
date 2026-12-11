@@ -39,11 +39,9 @@ and does no atomic read-modify-write.
 | `test-helpers` | off | internal counters and loopback scaffolding for integration tests; never in production |
 
 `rdma` links the system rdma-core and runs bindgen at build time: it
-needs the rdma-core headers (`libibverbs-dev`, `librdmacm-dev`) and clang
-libs ≤ 19 (point `LIBCLANG_PATH` at a clang-19 install when the system
-clang is newer; see
-[rdma-mummy-sys#24](https://github.com/RDMA-Rust/rdma-mummy-sys/issues/24)).
-Without RDMA, depend on it with default features off:
+needs the rdma-core headers (`libibverbs-dev`, `librdmacm-dev`) and
+libclang (`libclang-dev`). Without RDMA, depend on it with default
+features off:
 
 ```toml
 iotgt = { version = "0.1", default-features = false, features = ["control", "harness"] }
@@ -55,7 +53,7 @@ iotgt = { version = "0.1", default-features = false, features = ["control", "har
   ring needs incremental buffer rings (`IOU_PBUF_RING_INC`, ≥ 6.12),
   and so does the test suite
 - Rust ≥ 1.88
-- for the `rdma` feature: rdma-core headers and clang libs ≤ 19 (see
+- for the `rdma` feature: rdma-core headers and libclang (see
   [Features](#features))
 
 ## A minimal frontend

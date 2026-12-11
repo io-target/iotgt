@@ -49,7 +49,7 @@ comments, new `unsafe` blocks need `// SAFETY:` comments.
 ## Module map
 
 `control`, `harness` and `rdma` are default-on features (`rdma` links the
-system rdma-core and needs libclang ≤ 19 to build); `test-helpers`
+system rdma-core and needs libclang to build); `test-helpers`
 exposes internal counters and the RDMA loopback scaffolding
 (`iotgt::rdma::verbs`) to tests only. `iotgt-nvme` takes `iotgt` with
 default features off, so its TCP-only build needs no rdma-core.
