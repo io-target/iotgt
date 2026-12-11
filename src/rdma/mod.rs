@@ -30,3 +30,13 @@ pub mod stats;
 #[cfg(any(test, feature = "test-helpers"))]
 pub mod verbs;
 pub mod wr;
+
+/// The verbs crate this module's API is written in: [`cq`], [`wr`] and
+/// [`cm`] take and return its types. Name them through this path so they
+/// always come from the version iotgt was built with. iotgt pins sideway
+/// exactly, so a new sideway version is a breaking iotgt release.
+pub use sideway;
+
+/// The raw rdma-core FFI types that [`wr`] and [`cm`] expose (`ibv_sge`,
+/// `ibv_qp_ex`, `rdma_cm_id`). Name them through this path.
+pub use rdma_mummy_sys;

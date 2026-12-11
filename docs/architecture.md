@@ -497,6 +497,13 @@ data, and returns either the protocol's request or the reject data.
 | `rdma-mummy-sys` | librdmacm calls and CQ-event calls (`req_notify`, `get_cq_event`, `ack`) | sideway's own FFI layer, so the types match |
 | `ibverbs-sys`, `rdma-sys` | not used | neither builds on the dev boxes |
 
+The `rdma` API takes and returns types from both crates, so
+`iotgt::rdma` re-exports them as `iotgt::rdma::sideway` and
+`iotgt::rdma::rdma_mummy_sys`. A frontend names those types through
+these paths and needs no dependency of its own, so its versions always
+match iotgt's. Because of the exact pin, a new `sideway` version is a
+breaking `iotgt` release.
+
 `cm` calls librdmacm directly because sideway's CM API cannot read
 connect-request private data, reply with private data, or reject. `cm`
 copies sideway's names, so it can move back when sideway gains those
