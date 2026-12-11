@@ -111,5 +111,22 @@ use iotgt::control::server::StatsSource;
 ```
 "#
 )]
+#[cfg_attr(
+    feature = "rdma",
+    doc = r#"
+`rdma::wr::post_sge_runs` is `unsafe`: the HCA moves data to and from the
+memory its SGEs name after the call returns.
+
+```compile_fail,E0133
+use iotgt::rdma::rdma_mummy_sys::ibv_sge;
+use iotgt::rdma::sideway::ibverbs::queue_pair::PostSendGuard;
+use iotgt::rdma::wr::{post_sge_runs, SgeOp};
+
+fn post<G: PostSendGuard>(g: &mut G, sges: &[ibv_sge]) -> u64 {
+    post_sge_runs(g, 0, SgeOp::Read, 0, 0, 0, sges)
+}
+```
+"#
+)]
 #[cfg(doctest)]
 mod api_shape {}

@@ -150,7 +150,16 @@ pub enum SgeOp {
 /// length of a fragmented lease — the host responder then NAKs Remote Access and
 /// kills the QP (found by xfstests generic/113). Single-SGE WRs are immune on
 /// every provider, and the common unfragmented lease still posts exactly one WR.
-pub fn post_sge_runs<G: PostSendGuard>(
+///
+/// # Safety
+///
+/// The HCA reads (`SgeOp::Write`) or writes (`SgeOp::Read`) the memory each
+/// SGE in `sges` names, after this call returns. So every SGE must lie
+/// inside the memory region registered under `lkey`, and that memory must
+/// stay valid until the signaled work request completes, with success or
+/// error. For `SgeOp::Read`, no Rust reference to it may be live until then. [`fill_sges`] over a slot's pool lease, with the slot held until
+/// its completion, meets this.
+pub unsafe fn post_sge_runs<G: PostSendGuard>(
     g: &mut G,
     wr_id: u64,
     op: SgeOp,
@@ -171,9 +180,8 @@ pub fn post_sge_runs<G: PostSendGuard>(
             SgeOp::Read => wr.setup_read(rkey, remote),
             SgeOp::Write => wr.setup_write(rkey, remote),
         };
-        // SAFETY: the sge references the registered pool arena (`lkey`); the
-        // slot stays leased until its response WRs complete (its tag is not
-        // released until then), so the memory outlives the transfer.
+        // SAFETY: the caller guarantees the sge lies in the region registered
+        // under `lkey` and stays valid until the signaled WR completes.
         unsafe { h.setup_sge(lkey, sge.addr, sge.length) };
         remote += u64::from(sge.length);
     }
