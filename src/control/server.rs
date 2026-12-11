@@ -179,7 +179,14 @@ async fn get_stats(state: &CtlState, clear: bool) -> Response {
 /// O_DIRECT on `statx` DIO alignment when the ring is on (it may then write
 /// from 4-byte-aligned ring memory); with the ring off it keeps O_DIRECT
 /// whenever the fd opened (writes come from page-aligned pool buffers).
-pub fn build_backend(config: &BackendConfig, ring_enabled: bool) -> Result<AnyBackend, String> {
+///
+/// # Errors
+///
+/// Only a file/bdev store can fail: the error is `FileBackend::open`'s,
+/// unchanged, so its [`kind`](std::io::Error::kind) and OS error code tell
+/// a missing path (`NotFound`) from a permission problem
+/// (`PermissionDenied`).
+pub fn build_backend(config: &BackendConfig, ring_enabled: bool) -> std::io::Result<AnyBackend> {
     const BLOCK_SHIFT: u8 = 9;
     Ok(match config {
         BackendConfig::Memory { size_mb } => {
@@ -189,7 +196,7 @@ pub fn build_backend(config: &BackendConfig, ring_enabled: bool) -> Result<AnyBa
             AnyBackend::Null(NullBackend::new(size_mb << 20, BLOCK_SHIFT))
         }
         BackendConfig::File { path } => {
-            let file = FileBackend::open(path, ring_enabled).map_err(|e| e.to_string())?;
+            let file = FileBackend::open(path, ring_enabled)?;
             if !file.is_direct() {
                 warn!(?path, "O_DIRECT unavailable; using buffered IO");
             }
@@ -313,5 +320,17 @@ mod tests {
             r[0]["data"]["threads"][0],
             json!({ "error": "thread unresponsive" })
         );
+    }
+
+    #[test]
+    fn build_backend_keeps_the_file_open_error() {
+        let missing = BackendConfig::File {
+            path: "/nonexistent-iotgt-test-dir/disk.img".into(),
+        };
+        let Err(err) = build_backend(&missing, false) else {
+            panic!("opening a missing path must fail");
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(err.raw_os_error(), Some(libc::ENOENT));
     }
 }

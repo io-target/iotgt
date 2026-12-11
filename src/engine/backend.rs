@@ -30,7 +30,9 @@ pub struct LbaRange {
 }
 
 /// Backend failure. The frontend maps it to its protocol's status (an
-/// NVMe status code, an errno, …).
+/// NVMe status code, an errno, …). It is a [`std::error::Error`], so it
+/// also converts with `?` into `Box<dyn Error>` or, through
+/// `io::Error::other`, an `io::Error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendError {
     /// Access beyond end of device.
@@ -42,6 +44,24 @@ pub enum BackendError {
     /// IO error (errno).
     Io(i32),
 }
+
+impl std::fmt::Display for BackendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BackendError::OutOfRange => f.write_str("access beyond the end of the device"),
+            BackendError::NoSpace => f.write_str("backing store out of space"),
+            BackendError::Unsupported => f.write_str("operation not supported by this backend"),
+            // The OS's text for the errno, e.g. "Input/output error (os error 5)".
+            BackendError::Io(errno) => write!(
+                f,
+                "backend I/O error: {}",
+                std::io::Error::from_raw_os_error(*errno)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BackendError {}
 
 /// A store's IO topology beneath the logical block, in bytes (0 = unknown
 /// / not applicable), for the frontend to pass on to hosts as atomic-write
@@ -209,5 +229,57 @@ pub trait Backend: Send + Sync + 'static {
             return Err(BackendError::OutOfRange);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BackendError;
+
+    /// Linux EIO, spelled out: `engine` takes no external crate, so no `libc`.
+    const EIO: i32 = 5;
+
+    #[test]
+    fn backend_error_displays_each_variant() {
+        assert_eq!(
+            BackendError::OutOfRange.to_string(),
+            "access beyond the end of the device"
+        );
+        assert_eq!(
+            BackendError::NoSpace.to_string(),
+            "backing store out of space"
+        );
+        assert_eq!(
+            BackendError::Unsupported.to_string(),
+            "operation not supported by this backend"
+        );
+        let io = BackendError::Io(EIO).to_string();
+        assert!(io.starts_with("backend I/O error: "), "{io}");
+        assert!(io.ends_with("(os error 5)"), "{io}");
+    }
+
+    #[test]
+    fn backend_error_converts_with_question_mark() {
+        /// A backend op as a frontend sees it.
+        fn op(err: BackendError) -> Result<(), BackendError> {
+            Err(err)
+        }
+        fn boxed() -> Result<(), Box<dyn std::error::Error>> {
+            op(BackendError::NoSpace)?;
+            Ok(())
+        }
+        fn io() -> std::io::Result<()> {
+            op(BackendError::Unsupported).map_err(std::io::Error::other)?;
+            Ok(())
+        }
+        assert_eq!(
+            boxed().unwrap_err().to_string(),
+            "backing store out of space"
+        );
+        let err = io().unwrap_err();
+        assert_eq!(
+            err.get_ref().and_then(|e| e.downcast_ref::<BackendError>()),
+            Some(&BackendError::Unsupported)
+        );
     }
 }
