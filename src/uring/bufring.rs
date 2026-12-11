@@ -1,12 +1,20 @@
 //! Provided-buffer ring for multishot receive.
 //!
 //! A `BufRing` owns a kernel-registered ring of fixed-size receive
-//! buffers (the `bgid` group). A multishot `RECV` ([`crate::uring::ops::recv_multi`])
-//! draws one buffer per completion from this group instead of taking a
-//! caller buffer per op, so a single submitted op keeps receiving as data
-//! arrives. After consuming a buffer's bytes the caller hands it back with
-//! [`BufRing::recv_done`]; running the group dry terminates the multishot
-//! with `-ENOBUFS`, after which the caller replenishes and re-arms.
+//! buffers (the `bgid` group). A multishot `RECV` draws one buffer per
+//! completion from this group instead of taking a caller buffer per op, so a
+//! single submitted op keeps receiving as data arrives. After consuming a
+//! buffer's bytes the reader hands it back; running the group dry terminates
+//! the multishot with `-ENOBUFS`, after which the reader replenishes and
+//! re-arms.
+//!
+//! That recv protocol (arming, the per-buffer consume offset, handing
+//! buffers back) belongs to [`StreamReader`](crate::stream::StreamReader),
+//! the ring's one reader, and is crate-private: the reader turns the offset
+//! into slices, so no other code may move it. A transport creates the ring
+//! ([`BufRing::for_connection`]), passes it to
+//! [`StreamReader::new_ring`](crate::stream::StreamReader::new_ring),
+//! and may [`borrow`](BufRing::borrow) a buffer to write from it in place.
 //!
 //! One ring serves exactly ONE connection: each connection that enables the
 //! ring creates and owns its own `BufRing` (its own `bgid`, its own 2
@@ -69,7 +77,7 @@ impl Drop for AlignedMem {
 /// One received chunk: which ring buffer the kernel filled, how many
 /// bytes, and whether the multishot is still armed.
 #[derive(Debug, Clone, Copy)]
-pub struct RecvChunk {
+pub(crate) struct RecvChunk {
     /// Buffer id (index into the ring's data arena).
     pub bid: u16,
     /// Bytes received into the buffer.
@@ -252,7 +260,7 @@ impl BufRing {
     }
 
     /// The buffer group id to pass to `recv_multi`.
-    pub fn bgid(&self) -> u16 {
+    pub(crate) fn bgid(&self) -> u16 {
         self.bgid
     }
 
@@ -343,7 +351,7 @@ impl BufRing {
 
     /// Current provide generation (bumped on every re-provide); snapshot at
     /// recv-arm time and pass to [`wait_for_provide`](Self::wait_for_provide).
-    pub fn provide_gen(&self) -> u64 {
+    pub(crate) fn provide_gen(&self) -> u64 {
         self.provide_gen.get()
     }
 
@@ -363,7 +371,7 @@ impl BufRing {
     /// a further provide that never comes (every buffer is already back),
     /// deadlocking recv. Comparing against the arm-time snapshot detects those
     /// re-provides and re-arms instead.
-    pub async fn wait_for_provide(&self, since: u64) {
+    pub(crate) async fn wait_for_provide(&self, since: u64) {
         std::future::poll_fn(|cx| {
             if self.provide_gen.get() != since {
                 std::task::Poll::Ready(())
@@ -401,13 +409,13 @@ impl BufRing {
     /// ring). A recv CQE for `bid` carrying `len` bytes places that data at
     /// `buf(bid) + recv_off(bid)`; after consuming it the reader calls
     /// [`recv_advance`](Self::recv_advance).
-    pub fn recv_off(&self, bid: u16) -> usize {
+    pub(crate) fn recv_off(&self, bid: u16) -> usize {
         self.recv_off[(bid & BUF_MASK) as usize].get()
     }
 
     /// Advance buffer `bid`'s running consume offset by `len` after a recv CQE
     /// that did NOT fully consume the buffer (`IORING_CQE_F_BUF_MORE` set).
-    pub fn recv_advance(&self, bid: u16, len: usize) {
+    pub(crate) fn recv_advance(&self, bid: u16, len: usize) {
         let i = (bid & BUF_MASK) as usize;
         self.recv_off[i].set(self.recv_off[i].get() + len);
     }
@@ -415,7 +423,7 @@ impl BufRing {
     /// The recv loop finished reading buffer `bid`. Returns the buffer to the
     /// kernel immediately if no writes are currently borrowing it; otherwise
     /// defers until all borrows are released.
-    pub fn recv_done(&self, bid: u16) {
+    pub(crate) fn recv_done(&self, bid: u16) {
         let i = (bid & BUF_MASK) as usize;
         if self.pending[i].get() == 0 {
             self.kernel_provide(bid);

@@ -92,6 +92,46 @@ pub mod uring;
 /// let core = iotgt::engine::queue::QueueCore::new(1, 4, 4096, 0u64);
 /// let _ = core.slots.nslots;
 /// ```
+///
+/// A `BufRing`'s recv bookkeeping is crate-private: `StreamReader` turns
+/// its offsets into slices, so it must be the only code that moves them.
+/// Each block names one item.
+///
+/// ```compile_fail,E0624
+/// fn f(ring: &iotgt::uring::bufring::BufRing) { ring.recv_advance(0, 1 << 20); }
+/// ```
+///
+/// ```compile_fail,E0624
+/// fn f(ring: &iotgt::uring::bufring::BufRing) { ring.recv_done(0); }
+/// ```
+///
+/// ```compile_fail,E0624
+/// fn f(ring: &iotgt::uring::bufring::BufRing) -> usize { ring.recv_off(0) }
+/// ```
+///
+/// ```compile_fail,E0624
+/// fn f(ring: &iotgt::uring::bufring::BufRing) -> u64 { ring.provide_gen() }
+/// ```
+///
+/// ```compile_fail,E0624
+/// fn f(ring: &iotgt::uring::bufring::BufRing) { drop(ring.wait_for_provide(0)); }
+/// ```
+///
+/// ```compile_fail,E0624
+/// fn f(ring: &iotgt::uring::bufring::BufRing) -> u16 { ring.bgid() }
+/// ```
+///
+/// ```compile_fail,E0603
+/// let _ = iotgt::uring::ops::recv_multi(0, 0);
+/// ```
+///
+/// ```compile_fail,E0603
+/// use iotgt::uring::ops::RecvMultiOp;
+/// ```
+///
+/// ```compile_fail,E0603
+/// use iotgt::uring::bufring::RecvChunk;
+/// ```
 #[cfg_attr(
     feature = "control",
     doc = r#"

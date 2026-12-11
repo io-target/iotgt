@@ -81,6 +81,9 @@ transport pulls from.
 
 The reader uses only `iotgt::uring` (`ops::recv`, `ops::recvmsg_raw`,
 `ops::recv_multi`, `BufRing`). It uses nothing from `iotgt::engine`.
+`ops::recv_multi` and the ring's recv bookkeeping (section 4.1) are
+crate-private: the reader turns the ring offsets into slices, so it must
+be the only code that moves them.
 
 ## 2. Two backing modes
 
@@ -200,14 +203,15 @@ userspace, so two readers would mix their bytes.
 | `bgid` | From a thread-local pool (64 ids); freed on drop |
 | Size | `ring_bytes` per connection, chosen by the transport (`iotgt-nvme`: `--recv-buf-mb`, default 0 = off) |
 
-Buffer bookkeeping:
+Buffer bookkeeping. Only `borrow` and `release` are public; the reader
+alone makes the other calls:
 
-| Call | Effect |
-|---|---|
-| `recv_off(bid)` / `recv_advance(bid, len)` | Where the next chunk of `bid` starts |
-| `recv_done(bid)` | Reader is done with `bid`. Re-provide now if no borrows, else mark `awaiting` |
-| `borrow(bid)` / `release(bid)` | A retained write holds `bid`. The last `release` re-provides if `awaiting` |
-| `provide_gen()` / `wait_for_provide(since)` | Park the reader until a buffer comes back |
+| Call | Visibility | Effect |
+|---|---|---|
+| `recv_off(bid)` / `recv_advance(bid, len)` | crate | Where the next chunk of `bid` starts |
+| `recv_done(bid)` | crate | Reader is done with `bid`. Re-provide now if no borrows, else mark `awaiting` |
+| `borrow(bid)` / `release(bid)` | public | A retained write holds `bid`. The last `release` re-provides if `awaiting` |
+| `provide_gen()` / `wait_for_provide(since)` | crate | Park the reader until a buffer comes back |
 
 ### 4.2 `fill` in ring mode
 

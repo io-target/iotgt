@@ -456,7 +456,7 @@ pub unsafe fn recvmsg_raw(fd: RawFd, msg: *mut libc::msghdr) -> io::Result<RawOp
 /// Stream of received chunks from a multishot recv backed by a
 /// provided-buffer ring ([`crate::uring::bufring::BufRing`]).
 #[derive(Debug)]
-pub struct RecvMultiOp {
+pub(crate) struct RecvMultiOp {
     op: MultiOp,
 }
 
@@ -465,7 +465,7 @@ impl RecvMultiOp {
     /// multishot has fully ended; `Some(Err(ENOBUFS))` when the buffer
     /// group ran dry — in both terminal cases the caller replenishes
     /// buffers and re-arms with a fresh [`recv_multi`].
-    pub async fn next(&mut self) -> Option<io::Result<crate::uring::bufring::RecvChunk>> {
+    pub(crate) async fn next(&mut self) -> Option<io::Result<crate::uring::bufring::RecvChunk>> {
         let result = std::future::poll_fn(|cx| self.op.poll_next(cx)).await?;
         let more = result.more();
         let buf_more = io_uring::cqueue::buffer_more(result.flags);
@@ -487,7 +487,7 @@ impl RecvMultiOp {
 
 /// Multishot recv drawing buffers from the `bgid` provided-buffer ring.
 /// One SQE; a CQE per received chunk until the group drains or EOF.
-pub fn recv_multi(fd: RawFd, bgid: u16) -> io::Result<RecvMultiOp> {
+pub(crate) fn recv_multi(fd: RawFd, bgid: u16) -> io::Result<RecvMultiOp> {
     let op = MultiOp::submit_classed(
         |key| {
             opcode::RecvMulti::new(types::Fd(fd), bgid)
