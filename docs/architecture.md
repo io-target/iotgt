@@ -21,6 +21,29 @@ Section numbers are stable. Other documents point at them (for example
 | [`roadmap.md`](roadmap.md) | what comes next |
 | [`iotgt-nvme` spec](https://github.com/io-target/iotgt-nvme/blob/main/docs/architecture.md) | the NVMe target built on this library |
 
+## Index
+
+- [Start here](#start-here)
+  - [What iotgt is](#what-iotgt-is)
+  - [Words used in this guide](#words-used-in-this-guide)
+  - [The life of one command](#the-life-of-one-command)
+- [1. The core idea: bounded concurrency](#1-the-core-idea-bounded-concurrency)
+- [2. Process and thread model](#2-process-and-thread-model)
+  - [2.1 Assembly: what the harness `spawn()` wires up](#21-assembly-what-the-harness-spawn-wires-up)
+- [3. Module map, cross-module call flow](#3-module-map-cross-module-call-flow)
+  - [3.1 Queue thread: the per-connection task set](#31-queue-thread-the-per-connection-task-set)
+- [4. Reactor: io_uring under Tokio current-thread](#4-reactor-io_uring-under-tokio-current-thread)
+- [5. Transport contract](#5-transport-contract)
+  - [5.1 NBD on the refactored base](#51-nbd-on-the-refactored-base)
+- [6. RDMA verbs/CM layer (`iotgt::rdma`, feature `rdma`)](#6-rdma-verbscm-layer-iotgtrdma-feature-rdma)
+- [7. Backend trait](#7-backend-trait)
+- [8. Buffer strategy](#8-buffer-strategy)
+- [9. Control plane](#9-control-plane)
+- [10. CPU affinity and NUMA](#10-cpu-affinity-and-numa)
+- [11. Testing strategy](#11-testing-strategy)
+- [12. Milestones](#12-milestones)
+- [13. Risks](#13-risks)
+
 ## Start here
 
 ### What iotgt is
