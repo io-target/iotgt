@@ -2,12 +2,10 @@
 
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::{AsRawFd, RawFd};
 use std::rc::Rc;
 
 use io_uring::{IoUring, Probe, opcode, squeue, types};
-
-use crate::uring::register_error::RegisterError;
 
 /// Fixed-buffer table slots, per queue thread. A connection needs one for
 /// its data-buffer pool, or it is refused, and two more for a provided-buffer
@@ -15,17 +13,19 @@ use crate::uring::register_error::RegisterError;
 /// first even with every connection on one thread. An empty slot costs one
 /// kernel pointer.
 const MAX_REG_BUFS: u16 = 1024;
-/// Fixed-file table slots: the cap on distinct backend fds registered on one
+/// Fixed-file table slots: the cap on open backend files registered on one
 /// queue thread at once. A handful in practice (one per backing store); sized
-/// well above that. Past it, further fds fall back to plain (non-registered)
+/// well above that. Past it, further files fall back to plain (non-registered)
 /// IO. Registered sparsely on the same ring as the buffer table (separate
 /// tables).
 const MAX_REG_FILES: u16 = 64;
 use slab::Slab;
 
 use crate::uring::cqe::CqeResult;
+use crate::uring::file::{BackendFile, FileId, closed_files};
 use crate::uring::op::{IGNORE_USER_DATA, OpEntry, Resources};
 use crate::uring::ops::SharedFd;
+use crate::uring::register_error::RegisterError;
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<Reactor>>> = const { RefCell::new(None) };
@@ -187,11 +187,15 @@ pub struct Reactor {
     free_files: RefCell<Vec<u16>>,
     /// Whether the ring has a fixed-file table, else why not.
     file_table: Result<(), RegisterError>,
-    /// Per-fd memo of fixed-file registration results: each backend fd is
-    /// registered at most once per reactor, and a cached error suppresses
-    /// retries. A linear scan over a few entries beats a HashMap. Lives on
-    /// the Reactor so it resets when the ring is rebuilt.
-    file_index_cache: RefCell<Vec<(RawFd, Result<u16, RegisterError>)>>,
+    /// Per-file memo of fixed-file registration results: each open backend
+    /// file is registered at most once per reactor, and a cached error
+    /// suppresses retries (`TableFull` only until a slot is released). A
+    /// linear scan over a few entries beats a HashMap.
+    /// [`Self::release_closed_files`] drops the entries of closed files.
+    file_index_cache: RefCell<Vec<(FileId, Result<u16, RegisterError>)>>,
+    /// The [`closed_files`] count up to which closed files have been
+    /// released here.
+    closed_files_seen: Cell<u64>,
 }
 
 impl std::fmt::Debug for Reactor {
@@ -266,6 +270,7 @@ impl Reactor {
                 free_files: RefCell::new(free_files),
                 file_table,
                 file_index_cache: RefCell::new(Vec::new()),
+                closed_files_seen: Cell::new(closed_files()),
             });
             *current = Some(Rc::clone(&reactor));
             Ok(reactor)
@@ -281,6 +286,14 @@ impl Reactor {
         CURRENT
             .with(|current| current.borrow().clone())
             .ok_or_else(|| io::Error::other("no iotgt-uring reactor on this thread"))
+    }
+
+    /// Whether the current thread has a live reactor. Safe to call while the
+    /// thread's locals are being destroyed.
+    pub(in crate::uring) fn on_this_thread() -> bool {
+        CURRENT
+            .try_with(|current| current.try_borrow().is_ok_and(|c| c.is_some()))
+            .unwrap_or(false)
     }
 
     /// `on_thread_park` hook: park the thread inside `io_uring_enter`.
@@ -476,6 +489,7 @@ impl Reactor {
     /// immediately.
     pub(in crate::uring) fn park(&self) {
         loop {
+            self.release_closed_files();
             // CQEs may already be sitting in the ring (inline completions
             // posted during an SQ-full flush): consume before sleeping.
             if self.reap() > 0 {
@@ -739,40 +753,82 @@ impl Reactor {
         Ok(idx)
     }
 
-    /// Fixed-file index for `fd`, lazily registering it on first use and
+    /// Fixed-file index for `file`, lazily registering it on first use and
     /// memoizing the result (including failure, so we never retry per-IO).
-    /// `Ok(idx)` means disk ops may address `fd` via `types::Fixed`; an error
-    /// means fall back to the raw fd.
+    /// `Ok(idx)` means disk ops may address `file` via `types::Fixed`; an
+    /// error means fall back to the raw fd.
     ///
-    /// No explicit unregister is needed: backend fds (held by the
-    /// `Arc<AnyBackend>`) outlive every reactor, and the fixed-file
-    /// registrations die when the ring drops at thread teardown — before the
-    /// fd is ever closed. The cache lives on the Reactor, so it resets when the
-    /// reactor is rebuilt.
-    ///
-    /// The cache is keyed by fd number and never invalidated: once `fd` is
-    /// closed, a new file given the same number gets the old file's index,
-    /// and IO through it reaches the old file. Ask only for an fd that stays
-    /// open for this reactor's life.
+    /// The index is valid while `file` lives. After it is dropped, the
+    /// reactor releases the slot, and another file may get the index.
     ///
     /// # Errors
     ///
     /// As [`register_buffer`](Self::register_buffer), for the fixed-file
-    /// table; `RLIMIT_MEMLOCK` does not apply. Later calls for the same `fd`
-    /// return the first call's error.
-    pub fn fixed_file_index(&self, fd: BorrowedFd<'_>) -> Result<u16, RegisterError> {
-        let fd = fd.as_raw_fd();
+    /// table; `RLIMIT_MEMLOCK` does not apply. Later calls for the same
+    /// `file` return the first call's error, except that a file that found
+    /// the table full gets another try once a slot is released.
+    pub fn fixed_file_index(&self, file: &BackendFile) -> Result<u16, RegisterError> {
         if let Some((_, r)) = self
             .file_index_cache
             .borrow()
             .iter()
-            .find(|(cached, _)| *cached == fd)
+            .find(|(id, _)| id.is(file))
         {
             return *r;
         }
-        let r = self.register_file(fd);
-        self.file_index_cache.borrow_mut().push((fd, r));
+        // The table may be full of files closed since the last park.
+        self.release_closed_files();
+        let r = self.register_file(file.as_raw_fd());
+        self.file_index_cache.borrow_mut().push((file.id(), r));
         r
+    }
+
+    /// Release the fixed-file slots of files dropped since the last call.
+    /// One atomic load when there are none.
+    fn release_closed_files(&self) {
+        let closed = closed_files();
+        if closed == self.closed_files_seen.get() {
+            return;
+        }
+        // An op whose future was dropped, and then its file, may not have
+        // looked its slot up yet: its SQE may still be queued, or on older
+        // kernels a worker does the lookup (fsync, fallocate). It would run
+        // on the slot's next file, so wait for it to complete. Socket ops
+        // hold an `fd` and timers a timespec; a busy thread abandons timers
+        // all the time, and they must not hold up the release.
+        let abandoned_disk_op = |op: &OpEntry| {
+            op.orphaned && op.fd.is_none() && matches!(op.resources, Resources::None)
+        };
+        if self.slab_ref().iter().any(|(_, op)| abandoned_disk_op(op)) {
+            return; // still behind `closed`: retried at the next call
+        }
+        let mut cache = self.file_index_cache.borrow_mut();
+        let mut released = false;
+        for (id, r) in cache.extract_if(.., |(id, _)| id.is_closed()) {
+            if let Ok(idx) = r {
+                self.unregister_file(idx);
+                released = true;
+            }
+            drop(id); // after the slot, see `FileId`
+        }
+        if released {
+            // Files that found the table full get another try.
+            cache.retain(|(_, r)| *r != Err(RegisterError::TableFull));
+        }
+        self.closed_files_seen.set(closed);
+    }
+
+    /// Clear a slot taken by [`register_file`](Self::register_file) and
+    /// return its index to the free list. No unfinished op may name it.
+    fn unregister_file(&self, idx: u16) {
+        // On failure the kernel holds the old file open until the slot's
+        // next registration replaces it.
+        let _ = self
+            .ring
+            .borrow_mut()
+            .submitter()
+            .register_files_update(u32::from(idx), &[-1]);
+        self.free_files.borrow_mut().push(idx);
     }
 
     /// Whether this ring has a fixed-file table at all. When false, every

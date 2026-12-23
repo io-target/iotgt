@@ -112,10 +112,11 @@ impl std::fmt::Debug for SharedFd {
 
 /// A disk op's file target: a raw fd, or a registered fixed-file table index.
 ///
-/// Mirrors the fixed-buffer pattern: the backend best-effort registers each
-/// fd once per thread in the reactor's fixed-file table and addresses it by
-/// index (`types::Fixed`) so the kernel skips the per-IO fd lookup; `Raw` is
-/// the plain non-registered fallback.
+/// Mirrors the fixed-buffer pattern: the backend best-effort registers its
+/// [`BackendFile`](crate::uring::BackendFile) once per thread in the
+/// reactor's fixed-file table and addresses it by index (`types::Fixed`) so
+/// the kernel skips the per-IO fd lookup; `Raw` is the plain non-registered
+/// fallback.
 ///
 /// Unlike [`SharedFd`], a `BackendFd` keeps nothing open: backends are
 /// shared across queue threads, and a refcount per IO would be an atomic

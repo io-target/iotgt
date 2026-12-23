@@ -1,9 +1,9 @@
 //! File read/write/fsync/fallocate through the ring.
 
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsRawFd;
 
 use iotgt::uring::ops::SharedFd;
-use iotgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{BackendFile, QueueRuntime, RingConfig, ops};
 
 #[test]
 fn write_fsync_read_roundtrip() {
@@ -199,6 +199,7 @@ fn fixed_file_writev_readv_roundtrip() {
         .truncate(true)
         .open(&path)
         .unwrap();
+    let file = BackendFile::new(file);
     let fd = file.as_raw_fd();
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
@@ -207,7 +208,7 @@ fn fixed_file_writev_readv_roundtrip() {
         // Lazily register the fd into the per-thread fixed-file table. When the
         // kernel supports it, registration must succeed; otherwise fall back to
         // the raw fd so the round-trip still exercises the data path.
-        let target = match reactor.fixed_file_index(file.as_fd()) {
+        let target = match reactor.fixed_file_index(&file) {
             Ok(idx) => {
                 assert!(
                     iotgt::uring::fixed_files_supported(),
@@ -227,7 +228,7 @@ fn fixed_file_writev_readv_roundtrip() {
         // A second lookup must hit the cache and yield the same target index.
         assert!(
             matches!(
-                (target, reactor.fixed_file_index(file.as_fd())),
+                (target, reactor.fixed_file_index(&file)),
                 (ops::BackendFd::Fixed(a), Ok(b)) if a == b
             ) || matches!(target, ops::BackendFd::Raw(_)),
             "fixed-file index not stable across lookups"
@@ -363,4 +364,87 @@ fn stray_unregister_is_rejected() {
         assert_eq!(r.is_err(), cfg!(debug_assertions), "idx {idx}");
     }
     assert_eq!(reactor.fixed_buffers_free(), before);
+}
+
+/// An op whose future and file are dropped while its SQE is still queued
+/// must run on its own file, not on the next one in the fixed-file slot.
+///
+/// Pipes, because a pipe write completes as it is submitted: a file write
+/// may go to a kernel worker, where the dropped future's cancel stops it.
+#[test]
+fn queued_op_misses_the_next_file_in_its_slot() {
+    use std::io::Read;
+
+    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+    if !iotgt::uring::fixed_files_supported() {
+        eprintln!("kernel lacks the fixed-file table; skipping");
+        return;
+    }
+    let reactor = rt.reactor();
+    let pipe = || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        // SAFETY: plain fcntl on an owned fd.
+        let r = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        assert_eq!(r, 0);
+        (reader, BackendFile::new(writer))
+    };
+    let (mut old_reader, old) = pipe();
+    let (mut new_reader, new) = pipe();
+    let (_, third) = pipe();
+    let data = [0xcc; 512];
+    rt.block_on(async {
+        let idx = reactor.fixed_file_index(&old).unwrap();
+        // SAFETY: `data` outlives the drain below, and the slot is released
+        // only after this op completes, which is what is tested.
+        let op = unsafe { ops::write_at_raw(ops::BackendFd::Fixed(idx), data.as_ptr(), 512, 0) };
+        drop(op.unwrap());
+        drop(old);
+        let next = reactor.fixed_file_index(&new).unwrap();
+        reactor.drain().await;
+        let err = new_reader
+            .read(&mut [0; 1024])
+            .expect_err("the old file's write reached the new one");
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        assert_ne!(next, idx, "slot reused while its op was queued");
+
+        // With the op gone, the slot is released.
+        ops::sleep(std::time::Duration::from_millis(1))
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(reactor.fixed_file_index(&third), Ok(idx));
+    });
+    assert_eq!(old_reader.read(&mut [0; 1024]).unwrap(), 512);
+}
+
+/// A file that found the table full gets a slot once another is released.
+#[test]
+fn full_file_table_recovers() {
+    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+    if !iotgt::uring::fixed_files_supported() {
+        eprintln!("kernel lacks the fixed-file table; skipping");
+        return;
+    }
+    let reactor = rt.reactor();
+    let null = || BackendFile::new(std::fs::File::open("/dev/null").unwrap());
+    let mut held = Vec::new();
+    let waiting = loop {
+        let file = null();
+        if reactor.fixed_file_index(&file).is_err() {
+            break file;
+        }
+        held.push(file);
+        assert!(held.len() < 1000, "the table never fills up");
+    };
+    let released = held.pop().unwrap();
+    let idx = reactor.fixed_file_index(&released);
+    drop(released);
+    rt.block_on(async {
+        ops::sleep(std::time::Duration::from_millis(1))
+            .unwrap()
+            .await
+            .unwrap();
+    });
+    assert!(idx.is_ok());
+    assert_eq!(reactor.fixed_file_index(&waiting), idx);
 }

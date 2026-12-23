@@ -30,13 +30,13 @@
 //! DONTCACHE).
 
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::engine::backend::{Backend, BackendError, LbaRange, Topology};
 use crate::engine::pool::{MAX_SEGS, Seg};
-use crate::uring::ops;
+use crate::uring::{BackendFile, ops};
 
 /// Backing kind, decided by `fstat` at open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,7 @@ const EMPTY_IOVEC: libc::iovec = libc::iovec {
 pub struct FileBackend {
     /// O_DIRECT when the store's DIO alignment fits our 4-byte ring
     /// payloads, else a plain buffered fd.
-    fd: OwnedFd,
+    file: BackendFile,
     kind: Kind,
     block_shift: u8,
     nr_blocks: u64,
@@ -312,7 +312,7 @@ impl FileBackend {
         }
 
         Ok(FileBackend {
-            fd,
+            file: BackendFile::new(fd),
             kind,
             block_shift,
             nr_blocks,
@@ -336,15 +336,15 @@ impl FileBackend {
     /// raw fd. Best-effort and per-thread, mirroring the fixed-buffer fallback.
     ///
     /// It meets [`ops::BackendFd`]'s contract for any op this backend issues:
-    /// `self.fd` stays open while `self` lives, and a backend future runs in
+    /// `self.file` stays open while `self` lives, and a backend future runs in
     /// a slot task whose queue quiesces (`executing == 0`) or leaks itself,
     /// with the backend it holds, before an op could outlive the backend
     /// (the same argument as `rwv`'s buffers). A `Fixed` index is this
-    /// thread's registration of that same fd.
+    /// thread's registration of that same file, kept while `self.file` lives.
     fn backend_fd(&self) -> ops::BackendFd {
-        match crate::uring::fixed_file_index(self.fd.as_fd()) {
+        match crate::uring::fixed_file_index(&self.file) {
             Ok(idx) => ops::BackendFd::Fixed(idx),
-            Err(_) => ops::BackendFd::Raw(self.fd.as_raw_fd()),
+            Err(_) => ops::BackendFd::Raw(self.file.as_raw_fd()),
         }
     }
 

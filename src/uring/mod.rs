@@ -26,6 +26,7 @@
 
 pub mod bufring;
 mod cqe;
+mod file;
 mod fixed;
 pub mod mailbox;
 mod op;
@@ -37,6 +38,7 @@ mod runtime;
 pub mod sendbatch;
 
 pub use cqe::CqeResult;
+pub use file::BackendFile;
 pub use fixed::FixedBuffer;
 #[cfg(feature = "harness")]
 pub(crate) use fixed::fixed_buffers_free;
@@ -98,18 +100,18 @@ pub fn fixed_buffers_supported() -> bool {
         .unwrap_or(false)
 }
 
-/// Fixed-file table index for `fd` on the current thread's reactor, lazily
-/// registering it on first use — `Ok(idx)` means disk ops may address `fd`
+/// Fixed-file table index for `file` on the current thread's reactor, lazily
+/// registering it on first use — `Ok(idx)` means disk ops may address `file`
 /// via [`ops::BackendFd::Fixed`], an error means use [`ops::BackendFd::Raw`].
 /// See [`Reactor::fixed_file_index`].
 ///
 /// As with [`register_fixed_buffer`], the returned index is valid only on the
 /// reactor that minted it (the calling thread's); reactor handles are `!Send`,
 /// so an index can never reach another thread's ring.
-pub(crate) fn fixed_file_index(fd: std::os::fd::BorrowedFd<'_>) -> Result<u16, RegisterError> {
+pub(crate) fn fixed_file_index(file: &BackendFile) -> Result<u16, RegisterError> {
     reactor::Reactor::current()
         .map_err(|_| RegisterError::NoReactor)?
-        .fixed_file_index(fd)
+        .fixed_file_index(file)
 }
 
 /// Whether the current thread's reactor has a fixed-file table; `false` if

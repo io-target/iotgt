@@ -1,13 +1,12 @@
 //! A failed fixed-buffer or fixed-file registration says why: "table full"
 //! and a refusal by the kernel, with its errno, are different errors.
 
-use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET};
 use iotgt::uring::bufring::BufRing;
-use iotgt::uring::{QueueRuntime, Reactor, RegisterError, RingConfig};
+use iotgt::uring::{BackendFile, QueueRuntime, Reactor, RegisterError, RingConfig};
 
 /// Rlimits are process-wide and the tests of this file share a process, so
 /// each test holds this lock. It also keeps a test that fills the buffer
@@ -270,10 +269,11 @@ fn refused_file_keeps_its_errno() {
         .custom_flags(libc::O_PATH)
         .open("/")
         .unwrap();
-    // The second call answers from the per-fd memo.
+    let path_fd = BackendFile::new(path_fd);
+    // The second call answers from the per-file memo.
     for call in 1..=2 {
         assert_eq!(
-            rt.reactor().fixed_file_index(path_fd.as_fd()),
+            rt.reactor().fixed_file_index(&path_fd),
             Err(RegisterError::Refused(libc::EBADF)),
             "call {call}"
         );
@@ -285,16 +285,16 @@ fn full_file_table_is_table_full() {
     let _lock = rlimits();
     let rt = runtime();
     let null = std::fs::File::open("/dev/null").unwrap();
-    // One slot per fd number; the table has 64.
-    let fds: Vec<_> = (0..65).map(|_| null.try_clone().unwrap()).collect();
-    let (last, rest) = fds.split_last().unwrap();
-    for fd in rest {
-        rt.reactor()
-            .fixed_file_index(fd.as_fd())
-            .expect("a free slot");
+    // One slot per open file; the table has 64.
+    let files: Vec<_> = (0..65)
+        .map(|_| BackendFile::new(null.try_clone().unwrap()))
+        .collect();
+    let (last, rest) = files.split_last().unwrap();
+    for file in rest {
+        rt.reactor().fixed_file_index(file).expect("a free slot");
     }
     assert_eq!(
-        rt.reactor().fixed_file_index(last.as_fd()),
+        rt.reactor().fixed_file_index(last),
         Err(RegisterError::TableFull)
     );
 }
@@ -303,13 +303,13 @@ fn full_file_table_is_table_full() {
 #[test]
 fn refused_file_table_keeps_its_errno() {
     let _lock = rlimits();
-    let null = std::fs::File::open("/dev/null").unwrap();
+    let null = BackendFile::new(std::fs::File::open("/dev/null").unwrap());
     // One below the table's size, which the kernel checks against the limit.
     let _limit = LowLimit::new(libc::RLIMIT_NOFILE, 63);
     let rt = runtime();
     assert!(!rt.reactor().fixed_files_supported());
     assert_eq!(
-        rt.reactor().fixed_file_index(null.as_fd()),
+        rt.reactor().fixed_file_index(&null),
         Err(RegisterError::Refused(libc::EMFILE))
     );
 }
