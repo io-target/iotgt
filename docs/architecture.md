@@ -401,10 +401,12 @@ key, then return a `Route` (§2). A protocol without queue ids returns
 send list and the buffer pool, and registers the pool as an io_uring
 fixed buffer. If that fails, `install` returns the `RegisterError` (§4,
 "Fixed tables"): the transport logs it and drops the connection. Its
-text says what to change. The usual cause is `RLIMIT_MEMLOCK`, which
-must cover the pools of all of a user's connections unless the target
-has `CAP_IPC_LOCK`. `Queue::start(exec)` spawns one task per slot. All
-memory is allocated here, once, on the owning thread (NUMA first-touch).
+text says what to change. The usual cause is `RLIMIT_MEMLOCK`. Unless the
+target has `CAP_IPC_LOCK`, that per-user limit needs headroom above the
+pools of all connections: recv rings, zero-copy sends in flight, pools
+still draining or leaked and, on some kernels, the io_uring rings count
+against it too. `Queue::start(exec)` spawns one task per slot. All memory
+is allocated here, once, on the owning thread (NUMA first-touch).
 
 **3. Receive.** Get a tag, fill the slot, call `submit`.
 
