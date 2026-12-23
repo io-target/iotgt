@@ -42,6 +42,7 @@ use iotgt::harness::{ConnHandles, CtrlLink, OnCtx, Route, TargetConfig, Transpor
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown};
 use iotgt::stream::StreamReader;
 use iotgt::uring::ops::{self, SharedFd};
+use tokio::io::AsyncReadExt;
 
 // ---- wire protocol ----------------------------------------------------------
 
@@ -120,6 +121,9 @@ pub struct BlkConfig {
     pub size_mb: u64,
     /// Command slots per connection.
     pub queue_depth: u16,
+    /// Bytes the client sends before its first request, which the
+    /// handshake reads and ignores (0 = none).
+    pub hello_len: usize,
 }
 
 /// Per-bind state: the store every connection serves.
@@ -139,7 +143,7 @@ pub struct BlkConn {
     permit: ConnPermit,
 }
 
-/// The blk transport: TCP, no handshake bytes, any IO thread.
+/// The blk transport: TCP, `hello_len` handshake bytes, any IO thread.
 pub struct BlkTransport;
 
 impl Transport for BlkTransport {
@@ -189,12 +193,14 @@ impl Transport for BlkTransport {
     }
 
     async fn handshake(
-        raw: Self::Raw,
+        mut raw: Self::Raw,
         cfg: Arc<TargetConfig<BlkConfig>>,
         port: Arc<BlkPort>,
         permit: ConnPermit,
     ) -> io::Result<(Route, BlkConn)> {
         raw.set_nodelay(true)?;
+        let mut hello = vec![0; cfg.proto.hello_len];
+        raw.read_exact(&mut hello).await?;
         let owner = u32::from(raw.peer_addr()?.port());
         // Queue threads run no Tokio IO driver: hand the socket over as a
         // plain fd, which the queue thread drives through `iotgt::uring`.

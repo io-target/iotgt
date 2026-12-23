@@ -207,6 +207,7 @@ spawn::<T>() → thread "iotgt-control" → control_loop::<T>():
    │    ensure_pool_up()        start admin + N IO threads if down
    │    active += 1             reject past MAX_CONNECTIONS (256)
    │    spawn T::handshake(...) → (Route, conn)
+   │                            dropped at handshake_timeout
    │    mail conn to its queue thread
    └─ idle.tick() → stop the threads after the grace window
 
@@ -234,6 +235,7 @@ stateDiagram-v2
 |-------|----------|
 | Grace window | `TargetConfig::idle_teardown`. `None` = never stop. The frontend picks the default (`iotgt-nvme`: 30 s) |
 | Connection count | `active`; a `ConnPermit` decrements it when the connection closes |
+| Handshake deadline | `TargetConfig::handshake_timeout`, required (`DEFAULT_HANDSHAKE_TIMEOUT`: 10 s). It covers all of `T::handshake`, starting right after the accept. When it passes, the handshake future is dropped, which closes the connection and frees its slot; the control thread logs the peer and the reason. Without it, 256 peers that stop sending would lock out every other host for good. It bounds how long a peer holds a slot, not how many it takes: there is no per-peer limit, so peers that keep reconnecting still compete for slots. It does not cover setup a transport does in `run_queue` |
 | Startup | each queue thread builds its ring and reports ready or an error. All or nothing: if one fails, the rest stop, the pool stays down, and the next accept retries |
 | While down | a stats query returns zeros; a protocol event is a no-op (the change is already in the port state) |
 | Dead thread | its mailbox closes and returns messages to the sender. A connection routed there is closed at once. A stats request fails fast ("thread unresponsive"). The thread is not restarted; the pool is rebuilt only after an idle teardown |
@@ -381,7 +383,7 @@ A frontend plugs in by implementing `iotgt::harness::Transport`.
 | `Conn` | type | a connection after the handshake. It is mailed to its queue thread, so it must be `Send` |
 | `bind`, `accept` | hooks | listen and accept raw connections. `accept` must be cancel-safe |
 | `peer` | hook | the peer's name, for logs |
-| `handshake` | hook | finish setup, return `(Route, Conn)` |
+| `handshake` | hook | finish setup, return `(Route, Conn)`. Dropped at `handshake_timeout`, so it must be safe to drop at any await point |
 | `run_queue` | hook | serve one connection on its queue thread |
 | `Config` | type | protocol settings, carried in `TargetConfig::proto` |
 | `Port` | type | protocol state shared by all connections |
@@ -394,7 +396,9 @@ A transport does six things. This list is the authoritative statement.
 
 **1. Setup (control thread).** Handshake far enough to learn the routing
 key, then return a `Route` (§2). A protocol without queue ids returns
-`Any`. Admission is counted with a `ConnPermit`.
+`Any`. Admission is counted with a `ConnPermit`. The harness drops a
+handshake that outlasts `handshake_timeout` (§2.1). A transport that
+finishes setup in `run_queue` needs its own deadline there.
 
 **2. Install (queue thread).** `Queue::install` allocates the slots, the
 send list and the buffer pool, and registers the pool as an io_uring

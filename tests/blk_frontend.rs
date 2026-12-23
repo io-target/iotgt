@@ -6,7 +6,7 @@
 
 mod blk_common;
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use blk_common::{
     BLOCK, BlkClient, BlkConfig, BlkReq, BlkTransport, OP_FLUSH, OP_READ, OP_WRITE, status_of,
 };
-use iotgt::harness::TargetConfig;
+use iotgt::harness::{DEFAULT_HANDSHAKE_TIMEOUT, TargetConfig};
 
 const GET_STATS: &str = r#"{"op":"GET_STATS"}"#;
 
@@ -22,6 +22,12 @@ const GET_STATS: &str = r#"{"op":"GET_STATS"}"#;
 /// fixed-buffer registration counts against `RLIMIT_MEMLOCK` and the tests
 /// run in parallel.
 const POOL_BYTES: usize = 256 * 1024;
+
+/// What a client of [`Target::with_hello`] sends before its first request.
+const HELLO: &[u8] = b"helo";
+
+/// The harness's connection limit (`MAX_CONNECTIONS`, private to it).
+const MAX_CONNECTIONS: usize = 256;
 
 /// A blk target on an ephemeral port with its control socket in a private
 /// temporary directory. The harness has no stop API: its threads live until
@@ -41,21 +47,47 @@ impl Target {
         queue_depth: u16,
         idle_teardown: Option<Duration>,
     ) -> Target {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let socket = dir.path().join("ctl.sock");
-        let addr = iotgt::harness::spawn::<BlkTransport>(TargetConfig {
+        Target::start(TargetConfig {
             listen: "127.0.0.1:0".parse().expect("static addr"),
             io_threads,
             pin_threads: false,
             queue_buf_bytes: POOL_BYTES,
-            control_socket: Some(socket.clone()),
+            control_socket: None,
             idle_teardown,
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             proto: BlkConfig {
                 size_mb,
                 queue_depth,
+                hello_len: 0,
             },
         })
-        .expect("blk target start");
+    }
+
+    /// A target whose handshake reads [`HELLO`] and must finish within
+    /// `handshake_timeout`.
+    fn with_hello(handshake_timeout: Duration) -> Target {
+        Target::start(TargetConfig {
+            listen: "127.0.0.1:0".parse().expect("static addr"),
+            io_threads: 1,
+            pin_threads: false,
+            queue_buf_bytes: POOL_BYTES,
+            control_socket: None,
+            idle_teardown: None,
+            handshake_timeout,
+            proto: BlkConfig {
+                size_mb: 1,
+                queue_depth: 8,
+                hello_len: HELLO.len(),
+            },
+        })
+    }
+
+    /// Start `config` with its control socket in a fresh directory.
+    fn start(mut config: TargetConfig<BlkConfig>) -> Target {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("ctl.sock");
+        config.control_socket = Some(socket.clone());
+        let addr = iotgt::harness::spawn::<BlkTransport>(config).expect("blk target start");
         Target {
             addr,
             socket,
@@ -222,7 +254,7 @@ fn malformed_requests_answered_in_order() {
     raw.write_all(&req(OP_READ, 0, 1).encode()[..7]).unwrap();
     raw.shutdown(Shutdown::Write).unwrap();
     let mut rest = Vec::new();
-    assert_eq!(io::Read::read_to_end(&mut raw, &mut rest).unwrap(), 0);
+    assert_eq!(raw.read_to_end(&mut rest).unwrap(), 0);
     drop(raw);
 
     // A leak is counted when a connection's teardown gives up, so the
@@ -332,4 +364,56 @@ fn idle_teardown_then_reconnect() {
     let data = pattern(4 * BLOCK, 0);
     client.write(8, &data).unwrap();
     assert_eq!(client.read(8, 4).unwrap(), data);
+}
+
+#[test]
+fn stalled_handshakes_are_closed_and_free_their_slots() {
+    let timeout = Duration::from_secs(2);
+    let target = Target::with_hello(timeout);
+    let start = Instant::now();
+    // As many peers as there are slots, stopping before or inside the hello.
+    let mut stalled: Vec<TcpStream> = (0..MAX_CONNECTIONS)
+        .map(|i| {
+            let mut peer = TcpStream::connect(target.addr).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            peer.write_all(&HELLO[..i % HELLO.len()]).unwrap();
+            peer
+        })
+        .collect();
+    // They hold every slot: one more connection is closed at once.
+    let mut extra = TcpStream::connect(target.addr).unwrap();
+    extra
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let got = extra.read(&mut [0; 1]);
+    assert!(matches!(got, Ok(0)), "extra peer not closed: {got:?}");
+    assert!(start.elapsed() < timeout, "{:?}", start.elapsed());
+    for (i, peer) in stalled.iter_mut().enumerate() {
+        let got = peer.read(&mut [0; 1]);
+        assert!(matches!(got, Ok(0)), "peer {i} not closed: {got:?}");
+        if i == 0 {
+            // At the deadline, not before it.
+            assert!(start.elapsed() >= timeout, "{:?}", start.elapsed());
+        }
+    }
+    // The peers still hold their ends open. Had their slots not come back,
+    // this connection would be over the limit.
+    let mut client = BlkClient::connect(target.addr).unwrap();
+    client.stream().write_all(HELLO).unwrap();
+    assert_eq!(client.read(0, 1).unwrap(), [0; BLOCK]);
+}
+
+#[test]
+fn slow_handshake_within_the_deadline_is_served() {
+    let timeout = Duration::from_secs(2);
+    let target = Target::with_hello(timeout);
+    let mut client = BlkClient::connect(target.addr).unwrap();
+    client.stream().write_all(&HELLO[..2]).unwrap();
+    std::thread::sleep(timeout / 4);
+    client.stream().write_all(&HELLO[2..]).unwrap();
+    client.write(0, &[5; BLOCK]).unwrap();
+    // The deadline ends with the handshake: the connection outlives it.
+    std::thread::sleep(timeout);
+    assert_eq!(client.read(0, 1).unwrap(), [5; BLOCK]);
 }
