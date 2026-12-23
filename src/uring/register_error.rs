@@ -4,8 +4,9 @@ use std::io;
 
 /// Why a buffer or file has no slot in the ring's fixed tables.
 ///
-/// Never fatal to IO: the caller falls back to the plain (non-registered)
-/// ops. `Copy`, so a failed file registration is memoized without
+/// Fatal to [`Queue::install`](crate::queue::Queue::install); a backend file
+/// falls back to its plain (non-registered) fd. The text says what the user
+/// can change. `Copy`, so a failed file registration is memoized without
 /// allocating.
 ///
 /// Converting to [`io::Error`] keeps the kernel's errno
@@ -15,15 +16,17 @@ use std::io;
 pub enum RegisterError {
     /// The calling thread has no live [`QueueRuntime`](crate::uring::QueueRuntime).
     NoReactor,
-    /// The kernel lacks the fixed ops or the sparse table they need.
+    /// The kernel lacks the fixed ops (`READV_FIXED`/`WRITEV_FIXED`, Linux
+    /// 6.15) or the sparse table they need.
     Unsupported,
     /// Every slot of this ring's table is taken.
     TableFull,
     /// The kernel refused the registration with this errno. For a buffer,
     /// `ENOMEM` is nearly always the lock limit (`RLIMIT_MEMLOCK`, `ulimit
-    /// -l`), which one user's rings share. `EMFILE` means the table itself
-    /// was refused at ring setup, because it is larger than
-    /// `RLIMIT_NOFILE`.
+    /// -l`), which one user's rings share. `EFAULT` is a bad or empty range,
+    /// or one past the kernel's limit for a single buffer: 1 GiB, 1 TiB on
+    /// newer kernels. `EMFILE` means the table itself was refused at ring
+    /// setup, because it is larger than `RLIMIT_NOFILE`.
     Refused(i32),
 }
 
@@ -48,16 +51,26 @@ impl std::fmt::Display for RegisterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RegisterError::NoReactor => f.write_str("no io_uring reactor on this thread"),
-            RegisterError::Unsupported => {
-                f.write_str("kernel does not support io_uring fixed registration")
-            }
+            RegisterError::Unsupported => f.write_str(
+                "kernel lacks io_uring vectored fixed buffers: upgrade to Linux 6.15 or later",
+            ),
             RegisterError::TableFull => f.write_str("io_uring fixed table full"),
             // The OS's text for the errno, e.g. "Cannot allocate memory (os error 12)".
-            RegisterError::Refused(errno) => write!(
-                f,
-                "kernel refused the io_uring registration: {}",
-                io::Error::from_raw_os_error(*errno)
-            ),
+            RegisterError::Refused(errno) => {
+                write!(
+                    f,
+                    "kernel refused the io_uring registration: {}",
+                    io::Error::from_raw_os_error(*errno)
+                )?;
+                match *errno {
+                    libc::ENOMEM => f.write_str(": raise RLIMIT_MEMLOCK (ulimit -l)"),
+                    libc::EFAULT => {
+                        f.write_str(": one buffer is limited to 1 GiB (1 TiB on newer kernels)")
+                    }
+                    libc::EMFILE => f.write_str(": raise RLIMIT_NOFILE (ulimit -n)"),
+                    _ => Ok(()),
+                }
+            }
         }
     }
 }

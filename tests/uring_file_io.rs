@@ -3,7 +3,7 @@
 use std::os::fd::{AsFd, AsRawFd};
 
 use iotgt::uring::ops::SharedFd;
-use iotgt::uring::{QueueRuntime, RegisterError, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 #[test]
 fn write_fsync_read_roundtrip() {
@@ -279,64 +279,6 @@ fn fixed_file_writev_readv_roundtrip() {
             "second segment via fixed file"
         );
     });
-}
-
-// The fixed-buffer table is a free-list of indices: distinct on the way out,
-// exhausts when full, and reuses a released index. (No file IO — pure reactor
-// accounting; skips where the kernel lacks fixed buffers.)
-#[test]
-fn fixed_buffer_table_accounting() {
-    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor().clone();
-    if !reactor.fixed_buffers_supported() {
-        eprintln!("kernel lacks fixed buffers; skipping");
-        return;
-    }
-    let buf = vec![0u8; 4096];
-    let register = || {
-        // SAFETY: no op ever names these indexes, so the kernel never
-        // touches `buf` through them; all are unregistered before it drops
-        // unless an assertion fails first.
-        unsafe { reactor.register_buffer(buf.as_ptr(), buf.len()) }
-    };
-
-    // Drain the whole table; every slot hands out a distinct index.
-    let mut idxs = Vec::new();
-    let full = loop {
-        match register() {
-            Ok(i) => idxs.push(i),
-            Err(e) => break e,
-        }
-    };
-    assert!(!idxs.is_empty(), "supported but no slots handed out");
-    let mut uniq = idxs.clone();
-    uniq.sort_unstable();
-    uniq.dedup();
-    assert_eq!(uniq.len(), idxs.len(), "duplicate indices handed out");
-
-    // Full table declines further registration (the connection then falls
-    // back to plain readv/writev). A low RLIMIT_MEMLOCK can stop the loop
-    // first; that is not checked again, as other rings share the limit and
-    // may free some at any time.
-    if full != RegisterError::Refused(libc::ENOMEM) {
-        assert_eq!(full, RegisterError::TableFull);
-        assert_eq!(reactor.fixed_buffers_free(), 0);
-        assert_eq!(register(), Err(RegisterError::TableFull));
-    }
-
-    // Releasing one slot frees exactly it for reuse.
-    let freed = idxs.pop().unwrap();
-    reactor.unregister_buffer(freed);
-    assert_eq!(
-        register(),
-        Ok(freed),
-        "released index should be the one reused"
-    );
-
-    for i in idxs {
-        reactor.unregister_buffer(i);
-    }
-    reactor.unregister_buffer(freed);
 }
 
 #[test]

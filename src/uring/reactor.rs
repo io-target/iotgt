@@ -9,12 +9,12 @@ use io_uring::{IoUring, Probe, opcode, squeue, types};
 
 use crate::uring::register_error::RegisterError;
 
-/// Fixed-buffer table slots: the cap on data-buffer pools (one per
-/// connection) live on one queue thread at once. Sized well above the
-/// realistic connections-per-thread (≈ `ceil(io-queues / io-threads)`);
-/// past it, further connections fall back to plain `readv`/`writev`.
-/// Registering empty slots is cheap, so erring large costs little.
-const MAX_REG_BUFS: u16 = 64;
+/// Fixed-buffer table slots, per queue thread. A connection needs one for
+/// its data-buffer pool, or it is refused, and two more for a provided-buffer
+/// recv ring. Sized so that the harness's connection limit (256) is reached
+/// first even with every connection on one thread. An empty slot costs one
+/// kernel pointer.
+const MAX_REG_BUFS: u16 = 1024;
 /// Fixed-file table slots: the cap on distinct backend fds registered on one
 /// queue thread at once. A handful in practice (one per backing store); sized
 /// well above that. Past it, further fds fall back to plain (non-registered)
@@ -176,9 +176,8 @@ pub struct Reactor {
     next_probe_id: Cell<u64>,
     /// Free indices into the ring's fixed-buffer table. Empty when there is
     /// no table (`buf_table` is the reason) or every slot is claimed; either
-    /// way [`Self::register_buffer`] fails and the backend falls back to
-    /// plain `readv`/`writev`. A non-empty pop therefore *implies* the fixed
-    /// ops are usable.
+    /// way [`Self::register_buffer`] fails. A non-empty pop therefore
+    /// *implies* the fixed ops are usable.
     free_bufs: RefCell<Vec<u16>>,
     /// Whether the ring has a fixed-buffer table, else why not: the kernel
     /// lacks `READV_FIXED`/`WRITEV_FIXED` or sparse tables, or refused it.
@@ -222,7 +221,7 @@ impl Reactor {
             // when the kernel supports those ops AND a sparse buffer table.
             // The whole table is reserved once here; each connection pool
             // claims one slot for its arena. On any gap, leave the table
-            // empty so the backend stays on plain readv/writev.
+            // empty; the kept error is why every registration then fails.
             let mut probe = Probe::new();
             let buf_table = ring
                 .submitter()
@@ -670,6 +669,13 @@ impl Reactor {
             return Err(RegisterError::refused(&e));
         }
         Ok(idx)
+    }
+
+    /// Why this ring has no fixed-buffer table, if it has none. It never gets
+    /// one later, so every [`register_buffer`](Self::register_buffer) then
+    /// fails with this error.
+    pub fn fixed_buffer_table(&self) -> Result<(), RegisterError> {
+        self.buf_table
     }
 
     /// Whether this ring has a fixed-buffer table at all. When false, every

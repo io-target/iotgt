@@ -473,9 +473,8 @@ impl Drop for BufRing {
 /// Number of distinct buffer-group ids each io-thread can hand out. Connections
 /// on one reactor thread share its io_uring, so each per-connection ring needs
 /// a distinct `bgid` within that ring; ids may repeat across threads (separate
-/// io_urings) — the thread-local pool gives that for free. The fixed-buffer
-/// budget (`MAX_REG_BUFS = 64`, ~3 slots per ring) caps live rings well below
-/// this, so the pool is never the limiting resource.
+/// io_urings) — the thread-local pool gives that for free. It caps the live
+/// rings per thread; past it, a connection uses the classic recv path.
 const BGID_RANGE: u16 = 64;
 
 thread_local! {
