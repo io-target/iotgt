@@ -343,8 +343,8 @@ impl FileBackend {
     /// thread's registration of that same fd.
     fn backend_fd(&self) -> ops::BackendFd {
         match crate::uring::fixed_file_index(self.fd.as_fd()) {
-            Some(idx) => ops::BackendFd::Fixed(idx),
-            None => ops::BackendFd::Raw(self.fd.as_raw_fd()),
+            Ok(idx) => ops::BackendFd::Fixed(idx),
+            Err(_) => ops::BackendFd::Raw(self.fd.as_raw_fd()),
         }
     }
 

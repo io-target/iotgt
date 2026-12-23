@@ -169,8 +169,8 @@ pub mod uring;
 /// ```
 ///
 /// ```compile_fail,E0308
-/// fn f(rt: &iotgt::uring::QueueRuntime) -> Option<u16> {
-///     rt.reactor().fixed_file_index(0)
+/// fn f(rt: &iotgt::uring::QueueRuntime) {
+///     let _ = rt.reactor().fixed_file_index(0);
 /// }
 /// ```
 ///

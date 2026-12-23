@@ -128,8 +128,8 @@ pub struct BufRing {
     provide_waker: RefCell<Option<std::task::Waker>>,
     /// io_uring fixed-buffer index for each sub-buffer's data region, so the
     /// backend can `WRITE_FIXED` received write payloads straight from ring
-    /// memory. `None` when the kernel lacks fixed buffers or the table is full
-    /// (the backend then falls back to plain writev from the ring pointer).
+    /// memory. `None` when that registration failed, for any reason (the
+    /// backend then falls back to plain writev from the ring pointer).
     buf_index: [Option<u16>; 2],
     #[cfg(any(test, feature = "test-helpers"))]
     provided_count: [Cell<u32>; 2],
@@ -159,20 +159,19 @@ impl BufRing {
     }
 
     /// Create a ring for a single connection, allocating its own `bgid` from
-    /// the thread-local pool. Returns `None` — so the caller falls back to the
-    /// classic recv path — when the bgid pool is exhausted, a sub-buffer can't
-    /// be registered as a fixed buffer (table full / unsupported), or the
-    /// kernel can't register the buf_ring. Any partial setup is fully unwound
-    /// (fixed buffers unregistered, bgid returned) before returning `None`.
-    pub fn for_connection(ring_bytes: usize) -> Option<Rc<BufRing>> {
-        let bgid = alloc_bgid()?;
-        match Self::build(bgid, true, true, ring_bytes) {
-            Ok(ring) => Some(ring),
-            Err(_) => {
-                free_bgid(bgid);
-                None
-            }
-        }
+    /// the thread-local pool.
+    ///
+    /// # Errors
+    ///
+    /// The caller falls back to the classic recv path. Fails when the bgid
+    /// pool is exhausted, a sub-buffer can't be registered as a fixed buffer
+    /// (the converted [`RegisterError`](crate::uring::RegisterError): the
+    /// kernel's errno if it refused), or the kernel can't register the
+    /// buf_ring. Any partial setup is fully unwound first (fixed buffers
+    /// unregistered, bgid returned).
+    pub fn for_connection(ring_bytes: usize) -> io::Result<Rc<BufRing>> {
+        let bgid = alloc_bgid().ok_or_else(|| io::Error::other("no free buffer-group id"))?;
+        Self::build(bgid, true, true, ring_bytes).inspect_err(|_| free_bgid(bgid))
     }
 
     /// Shared constructor. `owned` records whether `bgid` must be freed to the
@@ -207,14 +206,14 @@ impl BufRing {
             // yet. That ops naming an index have drained by then is the
             // owning connection's teardown contract (see Drop).
             match unsafe { reactor.register_buffer(ptr, buf_size) } {
-                Some(idx) => *slot = Some(idx),
-                None if require_fixed => {
+                Ok(idx) => *slot = Some(idx),
+                Err(e) if require_fixed => {
                     for idx in buf_index.into_iter().flatten() {
                         reactor.unregister_buffer(idx);
                     }
-                    return Err(io::Error::other("fixed-buffer table full"));
+                    return Err(e.into());
                 }
-                None => {}
+                Err(_) => {}
             }
         }
 

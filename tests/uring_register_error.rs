@@ -1,0 +1,240 @@
+//! A failed fixed-buffer or fixed-file registration says why: "table full"
+//! and a refusal by the kernel, with its errno, are different errors.
+
+use std::os::fd::AsFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET};
+use iotgt::uring::bufring::BufRing;
+use iotgt::uring::{QueueRuntime, Reactor, RegisterError, RingConfig};
+
+/// Rlimits are process-wide and the tests of this file share a process, so
+/// each test holds this lock.
+static RLIMITS: Mutex<()> = Mutex::new(());
+
+fn rlimits() -> MutexGuard<'static, ()> {
+    // A failed test poisons the lock; `LowLimit` has restored the limit.
+    RLIMITS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Lowers a soft rlimit, restoring it on drop.
+struct LowLimit {
+    resource: libc::__rlimit_resource_t,
+    old: libc::rlimit,
+}
+
+impl LowLimit {
+    fn new(resource: libc::__rlimit_resource_t, soft: libc::rlim_t) -> LowLimit {
+        let mut old = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `old` is a valid out pointer for the call.
+        assert_eq!(unsafe { libc::getrlimit(resource, &raw mut old) }, 0);
+        let new = libc::rlimit {
+            rlim_cur: soft.min(old.rlim_max),
+            ..old
+        };
+        // SAFETY: `new` is a valid pointer for the call.
+        assert_eq!(unsafe { libc::setrlimit(resource, &raw const new) }, 0);
+        LowLimit { resource, old }
+    }
+}
+
+impl Drop for LowLimit {
+    fn drop(&mut self) {
+        // SAFETY: `old` is a valid pointer for the call.
+        unsafe { libc::setrlimit(self.resource, &raw const self.old) };
+    }
+}
+
+const MEMLOCK: libc::rlim_t = 64 << 10;
+
+/// Larger than [`MEMLOCK`], so registering it must fail.
+const BIG: usize = 1 << 20;
+
+/// Whether `RLIMIT_MEMLOCK` binds this process: `CAP_IPC_LOCK` lifts it.
+fn memlock_binds() -> bool {
+    const CAP_IPC_LOCK: u32 = 14;
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let caps = status
+        .lines()
+        .find_map(|l| l.strip_prefix("CapEff:"))
+        .expect("CapEff in /proc/self/status");
+    let binds = u64::from_str_radix(caps.trim(), 16).unwrap() & (1 << CAP_IPC_LOCK) == 0;
+    if !binds {
+        eprintln!("CAP_IPC_LOCK lifts RLIMIT_MEMLOCK; skipping");
+    }
+    binds
+}
+
+fn runtime() -> QueueRuntime {
+    QueueRuntime::new(RingConfig::default()).expect("queue runtime")
+}
+
+/// Whether the kernel has fixed buffers, logging the skip if not. Panics if
+/// the table is missing for any other reason.
+fn fixed_buffers(reactor: &Reactor) -> bool {
+    let supported = reactor.fixed_buffers_supported();
+    if !supported {
+        assert_eq!(register(reactor, &[]), Err(RegisterError::Unsupported));
+        eprintln!("kernel lacks fixed buffers; skipping");
+    }
+    supported
+}
+
+fn register(reactor: &Reactor, buf: &[u8]) -> Result<u16, RegisterError> {
+    // SAFETY: no op ever names the index, so the kernel never touches `buf`
+    // through it; the kernel holds its own pin on the pages.
+    unsafe { reactor.register_buffer(buf.as_ptr(), buf.len()) }
+}
+
+fn install(pool_bytes: usize) -> Queue<u32, u32> {
+    Queue::install(QueueConfig {
+        qid: 1,
+        sqsize: 4,
+        pool_bytes,
+        init: 0,
+        send_arena_bytes: 0,
+        teardown_budget: TEARDOWN_BUDGET,
+    })
+}
+
+#[test]
+fn memlock_refusal_is_enomem() {
+    let _lock = rlimits();
+    if !memlock_binds() {
+        return;
+    }
+    // The ring first: some kernels charge the ring itself to the limit, and
+    // uncharge a closed one (an earlier test's) only later.
+    let rt = runtime();
+    let _limit = LowLimit::new(libc::RLIMIT_MEMLOCK, MEMLOCK);
+    let reactor = rt.reactor();
+    if !fixed_buffers(reactor) {
+        return;
+    }
+    let free = reactor.fixed_buffers_free();
+    let enomem = RegisterError::Refused(libc::ENOMEM);
+
+    assert_eq!(register(reactor, &vec![0u8; BIG]), Err(enomem));
+
+    // The layers above pass the reason on.
+    let q = install(BIG);
+    assert_eq!(q.register_error(), Some(enomem));
+    assert_eq!(q.core().slots().pool().buf_index(), None);
+    let err = BufRing::for_connection(BIG).expect_err("past the lock limit");
+    assert_eq!(err.raw_os_error(), Some(libc::ENOMEM), "{err}");
+
+    assert_eq!(reactor.fixed_buffers_free(), free, "a refusal took a slot");
+}
+
+/// The refusal path at any privilege: the kernel rejects an empty range.
+#[test]
+fn bad_buffer_is_efault() {
+    let _lock = rlimits();
+    let rt = runtime();
+    let reactor = rt.reactor();
+    if !fixed_buffers(reactor) {
+        return;
+    }
+    let free = reactor.fixed_buffers_free();
+    assert_eq!(
+        register(reactor, &[]),
+        Err(RegisterError::Refused(libc::EFAULT))
+    );
+    assert_eq!(reactor.fixed_buffers_free(), free, "a refusal took a slot");
+}
+
+#[test]
+fn full_buffer_table_is_table_full() {
+    let _lock = rlimits();
+    let rt = runtime();
+    let reactor = rt.reactor();
+    if !fixed_buffers(reactor) {
+        return;
+    }
+    let buf = vec![0u8; 4096];
+    while reactor.fixed_buffers_free() > 0 {
+        match register(reactor, &buf) {
+            Ok(_) => {}
+            Err(RegisterError::Refused(libc::ENOMEM)) => {
+                eprintln!("RLIMIT_MEMLOCK too low to fill the table; skipping");
+                return;
+            }
+            Err(e) => panic!("a slot is free: {e}"),
+        }
+    }
+
+    assert_eq!(register(reactor, &buf), Err(RegisterError::TableFull));
+    assert_eq!(
+        install(4 * 4096).register_error(),
+        Some(RegisterError::TableFull)
+    );
+    let err = BufRing::for_connection(8192).expect_err("no slot left");
+    assert_eq!(err.raw_os_error(), None);
+    assert_eq!(err.to_string(), RegisterError::TableFull.to_string());
+}
+
+#[test]
+fn refused_file_keeps_its_errno() {
+    let _lock = rlimits();
+    let rt = runtime();
+    // The kernel does not register an `O_PATH` fd.
+    let path_fd = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open("/")
+        .unwrap();
+    // The second call answers from the per-fd memo.
+    for call in 1..=2 {
+        assert_eq!(
+            rt.reactor().fixed_file_index(path_fd.as_fd()),
+            Err(RegisterError::Refused(libc::EBADF)),
+            "call {call}"
+        );
+    }
+}
+
+#[test]
+fn full_file_table_is_table_full() {
+    let _lock = rlimits();
+    let rt = runtime();
+    let null = std::fs::File::open("/dev/null").unwrap();
+    // One slot per fd number; the table has 64.
+    let fds: Vec<_> = (0..65).map(|_| null.try_clone().unwrap()).collect();
+    let (last, rest) = fds.split_last().unwrap();
+    for fd in rest {
+        rt.reactor()
+            .fixed_file_index(fd.as_fd())
+            .expect("a free slot");
+    }
+    assert_eq!(
+        rt.reactor().fixed_file_index(last.as_fd()),
+        Err(RegisterError::TableFull)
+    );
+}
+
+/// A table the kernel refuses at ring setup is not "no kernel support".
+#[test]
+fn refused_file_table_keeps_its_errno() {
+    let _lock = rlimits();
+    let null = std::fs::File::open("/dev/null").unwrap();
+    // One below the table's size, which the kernel checks against the limit.
+    let _limit = LowLimit::new(libc::RLIMIT_NOFILE, 63);
+    let rt = runtime();
+    assert!(!rt.reactor().fixed_files_supported());
+    assert_eq!(
+        rt.reactor().fixed_file_index(null.as_fd()),
+        Err(RegisterError::Refused(libc::EMFILE))
+    );
+}
+
+#[test]
+fn no_runtime_is_no_reactor() {
+    assert_eq!(
+        install(4 * 4096).register_error(),
+        Some(RegisterError::NoReactor)
+    );
+}

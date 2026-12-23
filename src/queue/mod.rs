@@ -74,6 +74,7 @@ use std::time::Duration;
 
 use crate::engine::queue::QueueCore;
 use crate::engine::slotq::SendList;
+use crate::uring::RegisterError;
 use tokio::task::JoinHandle;
 
 mod arena;
@@ -112,9 +113,10 @@ pub struct QueueConfig<C> {
 ///
 /// See the module docs for the lifetime contract.
 pub struct Queue<C: Copy + 'static, W: 'static> {
-    /// `None` when the registration was skipped (no reactor, no kernel
-    /// support, or a full table).
+    /// `None` when the registration failed (`register_error` is why), and
+    /// once teardown has taken it.
     arena: Option<ArenaRegistration>,
+    register_error: Option<RegisterError>,
     core: Rc<QueueCore<C>>,
     send: Rc<SendList<W>>,
     /// One per slot once [`Queue::start`] has run.
@@ -155,15 +157,18 @@ impl<C: Copy + 'static, W: 'static> Queue<C, W> {
     /// Allocate the queue on its owning thread and register the pool
     /// arena as a fixed buffer.
     ///
-    /// Registration is best-effort. Without a live reactor, without kernel
-    /// support, or with a full table, `core().pool().buf_index()` stays
-    /// `None` and the backend falls back to plain readv/writev. The send
-    /// arena is reserved only when the registration succeeded; check
+    /// Registration is best-effort. If it fails, `core().pool().buf_index()`
+    /// stays `None`, the backend falls back to plain readv/writev, and
+    /// [`register_error`](Self::register_error) says why. The send arena is
+    /// reserved only when the registration succeeded; check
     /// `core().pool().send_arena()`.
     pub fn install(cfg: QueueConfig<C>) -> Self {
         let core = QueueCore::new(cfg.qid, cfg.sqsize, cfg.pool_bytes, cfg.init);
         let send = Rc::new(SendList::new(cfg.sqsize));
-        let arena = ArenaRegistration::register(core.slots().pool());
+        let (arena, register_error) = match ArenaRegistration::register(core.slots().pool()) {
+            Ok(arena) => (Some(arena), None),
+            Err(e) => (None, Some(e)),
+        };
         if arena.is_some() && cfg.send_arena_bytes > 0 {
             // Reserve now, before any slot leases, so a contiguous run is
             // guaranteed; `None` (no run that large) leaves `send_arena`
@@ -172,6 +177,7 @@ impl<C: Copy + 'static, W: 'static> Queue<C, W> {
         }
         Queue {
             arena,
+            register_error,
             core,
             send,
             tasks: Vec::new(),
@@ -184,6 +190,13 @@ impl<C: Copy + 'static, W: 'static> Queue<C, W> {
     /// The slot engine, shared with the transport's intake and send path.
     pub fn core(&self) -> &Rc<QueueCore<C>> {
         &self.core
+    }
+
+    /// Why [`install`](Self::install) could not register the pool arena as a
+    /// fixed buffer; `None` if it did. For the transport to log: IO works
+    /// either way.
+    pub fn register_error(&self) -> Option<RegisterError> {
+        self.register_error
     }
 
     /// The send list the slot tasks push to and the send path drains.

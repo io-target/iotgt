@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use crate::uring::reactor::Reactor;
+use crate::uring::register_error::RegisterError;
 
 /// A registered fixed-buffer slot on the registering thread's reactor,
 /// released (kernel pin cleared, index returned to the free list) on drop.
@@ -56,9 +57,9 @@ impl Drop for FixedBuffer {
 }
 
 /// Pin `ptr..ptr+len` as one fixed buffer on the current thread's reactor.
-/// `Some` means `READV_FIXED`/`WRITEV_FIXED` are usable against it; `None`
-/// means no live reactor, no kernel support, or a full table (fall back to
-/// plain readv/writev; see [`crate::uring::fixed_buffers_supported`]).
+/// `Ok` means `READV_FIXED`/`WRITEV_FIXED` are usable against it; on an error
+/// fall back to plain readv/writev. The errors are
+/// [`Reactor::register_buffer`]'s, plus [`RegisterError::NoReactor`].
 ///
 /// # Safety
 ///
@@ -66,16 +67,19 @@ impl Drop for FixedBuffer {
 /// dropped (and forever if the guard is [`FixedBuffer::leak`]ed), because the
 /// kernel may DMA into it. All ops naming the index must have drained
 /// before the guard is dropped.
-pub(crate) unsafe fn register_fixed_buffer(ptr: *const u8, len: usize) -> Option<FixedBuffer> {
-    let reactor = Reactor::current().ok()?;
+pub(crate) unsafe fn register_fixed_buffer(
+    ptr: *const u8,
+    len: usize,
+) -> Result<FixedBuffer, RegisterError> {
+    let reactor = Reactor::current().map_err(|_| RegisterError::NoReactor)?;
     // SAFETY: the caller's contract is `register_buffer`'s: the range
     // outlives the guard, whose drop is the unregister.
     let idx = unsafe { reactor.register_buffer(ptr, len) }?;
-    Some(FixedBuffer { reactor, idx })
+    Ok(FixedBuffer { reactor, idx })
 }
 
 /// Free slots left in the current thread's fixed-buffer table; 0 with no
-/// reactor or no kernel support.
+/// reactor or no table.
 #[cfg(feature = "harness")]
 pub(crate) fn fixed_buffers_free() -> usize {
     Reactor::current().map_or(0, |r| r.fixed_buffers_free())

@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::engine::pool::BufPool;
-use crate::uring::FixedBuffer;
+use crate::uring::{FixedBuffer, RegisterError};
 
 /// The data-buffer pool arena registered as one io_uring fixed buffer, so
 /// disk IO from pooled slots can use `READV_FIXED`/`WRITEV_FIXED` (and the
@@ -20,11 +20,11 @@ pub(in crate::queue) struct ArenaRegistration {
 
 impl ArenaRegistration {
     /// Register `pool`'s whole arena on the current thread's reactor and
-    /// publish the index through [`BufPool::set_buf_index`]. `None` (and
-    /// the pool stays unregistered) with no live reactor, no kernel
-    /// support, or a full table; the caller can tell those apart with
-    /// [`crate::uring::fixed_buffers_supported`].
-    pub(in crate::queue) fn register(pool: &Rc<BufPool>) -> Option<ArenaRegistration> {
+    /// publish the index through [`BufPool::set_buf_index`]. On an error the
+    /// pool stays unregistered.
+    pub(in crate::queue) fn register(
+        pool: &Rc<BufPool>,
+    ) -> Result<ArenaRegistration, RegisterError> {
         let (ptr, len) = pool.arena();
         // SAFETY: the arena belongs to `pool`, whose `Rc` this registration
         // holds: the memory neither moves nor is freed while it lives.
@@ -34,7 +34,7 @@ impl ArenaRegistration {
         // freed.
         let fixed = unsafe { crate::uring::register_fixed_buffer(ptr, len) }?;
         pool.set_buf_index(fixed.index());
-        Some(ArenaRegistration {
+        Ok(ArenaRegistration {
             fixed,
             pool: Rc::clone(pool),
         })
