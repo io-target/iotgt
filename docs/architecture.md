@@ -517,6 +517,17 @@ as a whole target in one process: `cargo run --example blk_target`.
 `CmAdmit` is the protocol's rule: it parses a connect request's private
 data, and returns either the protocol's request or the reject data.
 
+**Who owns a connection.** `RdmaListener::accept` returns an `RdmaRaw`:
+the connection's cm_id (`Identifier`), the admitted request and a `stop`
+signal.
+
+| Topic | Behavior |
+|-------|----------|
+| Lifetime | the transport owns the cm_id. Dropping its last `Identifier` closes the connection: a request not yet accepted is rejected, an established connection is disconnected. The listener keeps only a weak handle |
+| `stop` | the listener fires it when an event ends the connection: `Disconnected`, `Rejected` (the host rejected the target's reply, or gave up), `Unreachable`, `ConnectError`, `DeviceRemoval`. The queue's reap loop ends on it; a transport that waits for its host before that loop has to watch `stop` there too |
+| What `stop` does not cover | a host that takes the target's reply and never answers. `Unreachable` comes only after the kernel's retries, about 17 minutes on soft-RoCE. A transport that waits for its host after `accept` needs its own deadline |
+| Event order | the listener acks an event before it looks the connection up: `rdma_destroy_id` waits until every event of its id is acked |
+
 **Which crates, and why.**
 
 | Crate | Used for | Note |
