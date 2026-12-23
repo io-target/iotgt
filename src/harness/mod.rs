@@ -169,6 +169,7 @@ pub struct TargetConfig<P> {
     /// group (disable in tests).
     pub pin_threads: bool,
     /// Per-IO-queue data-buffer pool size in bytes (slots lease on demand).
+    /// Limits: see [`QueueConfig::pool_bytes`](crate::queue::QueueConfig::pool_bytes).
     pub queue_buf_bytes: usize,
     /// Unix socket path for the runtime control API.
     pub control_socket: Option<PathBuf>,
@@ -374,9 +375,17 @@ fn thread_stats_json(
 
 /// Build a queue thread's io_uring runtime. Runs as the thread's `init`
 /// step, so a failure is reported back to [`spawn_queue_thread`]'s caller.
+/// A ring without a fixed-buffer table is one: every queue on it would be
+/// refused.
 fn queue_runtime(name: &str) -> io::Result<QueueRuntime> {
-    QueueRuntime::new(RingConfig::default())
-        .map_err(|err| io::Error::new(err.kind(), format!("{name}: queue runtime failed: {err}")))
+    let failed = |kind, err: &dyn std::fmt::Display| {
+        io::Error::new(kind, format!("{name}: queue runtime failed: {err}"))
+    };
+    let rt = QueueRuntime::new(RingConfig::default()).map_err(|err| failed(err.kind(), &err))?;
+    rt.reactor()
+        .fixed_buffer_table()
+        .map_err(|err| failed(io::Error::from(err).kind(), &err))?;
+    Ok(rt)
 }
 
 /// Answer a queue thread's stats request: prune dead queues, send the JSON
@@ -1076,7 +1085,19 @@ async fn control_loop<T: Transport>(
 /// address (for ephemeral-port tests). The queue-thread pool is spawned lazily
 /// on the first connection and reclaimed after an idle grace period. Runs until
 /// the process exits.
+///
+/// # Errors
+///
+/// `Unsupported` on a kernel too old to serve any connection; otherwise why
+/// the target could not bind or be set up.
 pub fn spawn<T: Transport>(config: TargetConfig<T::Config>) -> io::Result<SocketAddr> {
+    // The pool starts only on the first connection: refuse here, not then.
+    if !crate::uring::probe()?.phase1_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "kernel lacks required io_uring features: upgrade to Linux 6.15 or later",
+        ));
+    }
     // The control thread reports the bound address back synchronously.
     let (addr_tx, addr_rx) = mpsc::channel::<io::Result<SocketAddr>>();
     std::thread::Builder::new()

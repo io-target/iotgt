@@ -21,6 +21,10 @@ pub struct Features {
     pub write: bool,
     pub readv: bool,
     pub writev: bool,
+    /// Vectored fixed-buffer reads (6.15+); every queue needs them.
+    pub readv_fixed: bool,
+    /// Vectored fixed-buffer writes (6.15+); every queue needs them.
+    pub writev_fixed: bool,
     pub fsync: bool,
     pub fallocate: bool,
     pub timeout: bool,
@@ -44,6 +48,8 @@ impl Features {
             && self.write
             && self.readv
             && self.writev
+            && self.readv_fixed
+            && self.writev_fixed
             && self.fsync
             && self.fallocate
             && self.timeout
@@ -79,6 +85,8 @@ pub fn probe() -> io::Result<Features> {
         write: probe.is_supported(opcode::Write::CODE),
         readv: probe.is_supported(opcode::Readv::CODE),
         writev: probe.is_supported(opcode::Writev::CODE),
+        readv_fixed: probe.is_supported(opcode::ReadvFixed::CODE),
+        writev_fixed: probe.is_supported(opcode::WritevFixed::CODE),
         fsync: probe.is_supported(opcode::Fsync::CODE),
         fallocate: probe.is_supported(opcode::Fallocate::CODE),
         timeout: probe.is_supported(opcode::Timeout::CODE),

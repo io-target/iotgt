@@ -95,13 +95,14 @@ pub struct QueueConfig<C> {
     pub qid: u16,
     /// Queue depth: the number of command slots and slot tasks.
     pub sqsize: u16,
-    /// Size of the shared data-buffer pool the slots lease from.
+    /// Size of the shared data-buffer pool the slots lease from. Registered
+    /// as one io_uring buffer, so it counts against `RLIMIT_MEMLOCK`, and
+    /// the kernel limits it to 1 GiB (1 TiB on newer kernels).
     pub pool_bytes: usize,
     /// Initial value of every slot's command stash.
     pub init: C,
     /// Bytes to reserve from the registered pool arena for the send
-    /// path's header gather (rounded up to whole pages); 0 = none. Only
-    /// reserved when the arena registration succeeds.
+    /// path's header gather (rounded up to whole pages); 0 = none.
     pub send_arena_bytes: usize,
     /// Budget for each teardown quiesce step: [`TEARDOWN_BUDGET`] in
     /// production, milliseconds in tests.
@@ -113,10 +114,8 @@ pub struct QueueConfig<C> {
 ///
 /// See the module docs for the lifetime contract.
 pub struct Queue<C: Copy + 'static, W: 'static> {
-    /// `None` when the registration failed (`register_error` is why), and
-    /// once teardown has taken it.
+    /// `None` once teardown has taken it.
     arena: Option<ArenaRegistration>,
-    register_error: Option<RegisterError>,
     core: Rc<QueueCore<C>>,
     send: Rc<SendList<W>>,
     /// One per slot once [`Queue::start`] has run.
@@ -157,46 +156,39 @@ impl<C: Copy + 'static, W: 'static> Queue<C, W> {
     /// Allocate the queue on its owning thread and register the pool
     /// arena as a fixed buffer.
     ///
-    /// Registration is best-effort. If it fails, `core().pool().buf_index()`
-    /// stays `None`, the backend falls back to plain readv/writev, and
-    /// [`register_error`](Self::register_error) says why. The send arena is
-    /// reserved only when the registration succeeded; check
-    /// `core().pool().send_arena()`.
-    pub fn install(cfg: QueueConfig<C>) -> Self {
+    /// The send arena is reserved if the pool has a run of pages that
+    /// large; check `core().pool().send_arena()`.
+    ///
+    /// # Errors
+    ///
+    /// Why the pool could not be registered. There is no unregistered
+    /// queue to fall back to: the transport logs the error, whose text says
+    /// what to change (`RLIMIT_MEMLOCK`, the kernel), and drops the
+    /// connection. Nothing is left allocated or registered.
+    pub fn install(cfg: QueueConfig<C>) -> Result<Self, RegisterError> {
         let core = QueueCore::new(cfg.qid, cfg.sqsize, cfg.pool_bytes, cfg.init);
         let send = Rc::new(SendList::new(cfg.sqsize));
-        let (arena, register_error) = match ArenaRegistration::register(core.slots().pool()) {
-            Ok(arena) => (Some(arena), None),
-            Err(e) => (None, Some(e)),
-        };
-        if arena.is_some() && cfg.send_arena_bytes > 0 {
+        let arena = ArenaRegistration::register(core.slots().pool())?;
+        if cfg.send_arena_bytes > 0 {
             // Reserve now, before any slot leases, so a contiguous run is
             // guaranteed; `None` (no run that large) leaves `send_arena`
             // unset, which the transport can see.
             let _ = core.slots().pool().reserve_arena(cfg.send_arena_bytes);
         }
-        Queue {
-            arena,
-            register_error,
+        Ok(Queue {
+            arena: Some(arena),
             core,
             send,
             tasks: Vec::new(),
             sender: Sender::None,
             budget: cfg.teardown_budget,
             phase: Phase::Installed,
-        }
+        })
     }
 
     /// The slot engine, shared with the transport's intake and send path.
     pub fn core(&self) -> &Rc<QueueCore<C>> {
         &self.core
-    }
-
-    /// Why [`install`](Self::install) could not register the pool arena as a
-    /// fixed buffer; `None` if it did. For the transport to log: IO works
-    /// either way.
-    pub fn register_error(&self) -> Option<RegisterError> {
-        self.register_error
     }
 
     /// The send list the slot tasks push to and the send path drains.

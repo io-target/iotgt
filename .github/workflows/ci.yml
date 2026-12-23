@@ -66,8 +66,8 @@ jobs:
 
   # (c) The library without its `rdma` feature: no rdma-core headers or
   # libclang are installed here on purpose, so a build that still pulls in
-  # sideway or rdma-mummy-sys fails. Same image as `test` for its >= 6.12
-  # kernel (the tests use incremental provided-buffer rings).
+  # sideway or rdma-mummy-sys fails. Same image as `test` for its >= 6.15
+  # kernel (every queue needs vectored fixed buffers).
   no-rdma:
     name: iotgt without rdma-core
     runs-on: ubuntu-26.04
@@ -98,11 +98,10 @@ jobs:
   # (d) The full suite, RDMA included.
   test:
     name: tests
-    # The suite's io_uring floor includes incremental provided-buffer rings
-    # (IOU_PBUF_RING_INC, kernel >= 6.12); the 24.04 runner image tops out at
-    # kernel 6.11, so ride the newest image for its kernel. If this label ever
-    # disappears, move to the newest available Ubuntu image with a >= 6.12
-    # kernel.
+    # Every queue needs vectored fixed buffers (READV_FIXED/WRITEV_FIXED,
+    # kernel >= 6.15); the 24.04 runner image tops out at kernel 6.11, so ride
+    # the newest image for its kernel. If this label ever disappears, move to
+    # the newest available Ubuntu image with a >= 6.15 kernel.
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4

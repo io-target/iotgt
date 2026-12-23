@@ -10,7 +10,8 @@ use iotgt::uring::bufring::BufRing;
 use iotgt::uring::{QueueRuntime, Reactor, RegisterError, RingConfig};
 
 /// Rlimits are process-wide and the tests of this file share a process, so
-/// each test holds this lock.
+/// each test holds this lock. It also keeps a test that fills the buffer
+/// table, which pins megabytes, from starving another of locked memory.
 static RLIMITS: Mutex<()> = Mutex::new(());
 
 fn rlimits() -> MutexGuard<'static, ()> {
@@ -90,7 +91,12 @@ fn register(reactor: &Reactor, buf: &[u8]) -> Result<u16, RegisterError> {
     unsafe { reactor.register_buffer(buf.as_ptr(), buf.len()) }
 }
 
-fn install(pool_bytes: usize) -> Queue<u32, u32> {
+/// One aligned page, so that each slot naming it pins one page, not two: a
+/// full table (4 MiB) then fits the usual 8 MiB lock limit.
+#[repr(align(4096))]
+struct Page([u8; 4096]);
+
+fn install(pool_bytes: usize) -> Result<Queue<u32, u32>, RegisterError> {
     Queue::install(QueueConfig {
         qid: 1,
         sqsize: 4,
@@ -121,9 +127,7 @@ fn memlock_refusal_is_enomem() {
     assert_eq!(register(reactor, &vec![0u8; BIG]), Err(enomem));
 
     // The layers above pass the reason on.
-    let q = install(BIG);
-    assert_eq!(q.register_error(), Some(enomem));
-    assert_eq!(q.core().slots().pool().buf_index(), None);
+    assert_eq!(install(BIG).expect_err("past the lock limit"), enomem);
     let err = BufRing::for_connection(BIG).expect_err("past the lock limit");
     assert_eq!(err.raw_os_error(), Some(libc::ENOMEM), "{err}");
 
@@ -155,10 +159,22 @@ fn full_buffer_table_is_table_full() {
     if !fixed_buffers(reactor) {
         return;
     }
-    let buf = vec![0u8; 4096];
+    // Unregisters on every exit. The slots pin megabytes of the user's lock
+    // limit, and the kernel gives back a closed ring's only later, when the
+    // next test may need them.
+    struct Slots<'r>(&'r Reactor, Vec<u16>);
+    impl Drop for Slots<'_> {
+        fn drop(&mut self) {
+            for idx in self.1.drain(..) {
+                self.0.unregister_buffer(idx);
+            }
+        }
+    }
+    let buf = Page([0; 4096]);
+    let mut slots = Slots(reactor, Vec::new());
     while reactor.fixed_buffers_free() > 0 {
-        match register(reactor, &buf) {
-            Ok(_) => {}
+        match register(reactor, &buf.0) {
+            Ok(idx) => slots.1.push(idx),
             Err(RegisterError::Refused(libc::ENOMEM)) => {
                 eprintln!("RLIMIT_MEMLOCK too low to fill the table; skipping");
                 return;
@@ -167,14 +183,77 @@ fn full_buffer_table_is_table_full() {
         }
     }
 
-    assert_eq!(register(reactor, &buf), Err(RegisterError::TableFull));
+    assert_eq!(register(reactor, &buf.0), Err(RegisterError::TableFull));
     assert_eq!(
-        install(4 * 4096).register_error(),
-        Some(RegisterError::TableFull)
+        install(4 * 4096).expect_err("no slot left"),
+        RegisterError::TableFull
     );
     let err = BufRing::for_connection(8192).expect_err("no slot left");
     assert_eq!(err.raw_os_error(), None);
     assert_eq!(err.to_string(), RegisterError::TableFull.to_string());
+}
+
+/// The fixed-buffer table is a free-list of indices: distinct on the way out,
+/// exhausts when full, and reuses a released index. (No file IO — pure reactor
+/// accounting; skips where the kernel lacks fixed buffers.)
+#[test]
+fn fixed_buffer_table_accounting() {
+    let _lock = rlimits();
+    let rt = runtime();
+    let reactor = rt.reactor().clone();
+    if !reactor.fixed_buffers_supported() {
+        eprintln!("kernel lacks fixed buffers; skipping");
+        return;
+    }
+    let buf = Page([0; 4096]);
+    let register = || {
+        // SAFETY: no op ever names these indexes, so the kernel never
+        // touches `buf` through them; all are unregistered before it drops
+        // unless an assertion fails first.
+        unsafe { reactor.register_buffer(buf.0.as_ptr(), buf.0.len()) }
+    };
+
+    // Drain the whole table; every slot hands out a distinct index.
+    let mut idxs = Vec::new();
+    let full = loop {
+        match register() {
+            Ok(i) => idxs.push(i),
+            Err(e) => break e,
+        }
+    };
+    assert!(!idxs.is_empty(), "supported but no slots handed out");
+    let mut uniq = idxs.clone();
+    uniq.sort_unstable();
+    uniq.dedup();
+    assert_eq!(uniq.len(), idxs.len(), "duplicate indices handed out");
+
+    // Full table declines further registration. A low RLIMIT_MEMLOCK can
+    // stop the loop first; that is not checked again, as other rings share
+    // the limit and may free some at any time. They may also take some, so
+    // leave them room before registering again.
+    if full == RegisterError::Refused(libc::ENOMEM) {
+        for i in idxs.drain(..idxs.len() / 2) {
+            reactor.unregister_buffer(i);
+        }
+    } else {
+        assert_eq!(full, RegisterError::TableFull);
+        assert_eq!(reactor.fixed_buffers_free(), 0);
+        assert_eq!(register(), Err(RegisterError::TableFull));
+    }
+
+    // Releasing one slot frees exactly it for reuse.
+    let freed = idxs.pop().unwrap();
+    reactor.unregister_buffer(freed);
+    assert_eq!(
+        register(),
+        Ok(freed),
+        "released index should be the one reused"
+    );
+
+    for i in idxs {
+        reactor.unregister_buffer(i);
+    }
+    reactor.unregister_buffer(freed);
 }
 
 #[test]
@@ -234,7 +313,20 @@ fn refused_file_table_keeps_its_errno() {
 #[test]
 fn no_runtime_is_no_reactor() {
     assert_eq!(
-        install(4 * 4096).register_error(),
-        Some(RegisterError::NoReactor)
+        install(4 * 4096).expect_err("no runtime"),
+        RegisterError::NoReactor
     );
+}
+
+/// The text a transport logs names the fix.
+#[test]
+fn errors_say_what_to_change() {
+    for (err, fix) in [
+        (RegisterError::Refused(libc::ENOMEM), "RLIMIT_MEMLOCK"),
+        (RegisterError::Refused(libc::EMFILE), "RLIMIT_NOFILE"),
+        (RegisterError::Refused(libc::EFAULT), "1 GiB"),
+        (RegisterError::Unsupported, "Linux 6.15"),
+    ] {
+        assert!(err.to_string().contains(fix), "{err}");
+    }
 }

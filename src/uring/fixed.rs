@@ -57,8 +57,7 @@ impl Drop for FixedBuffer {
 }
 
 /// Pin `ptr..ptr+len` as one fixed buffer on the current thread's reactor.
-/// `Ok` means `READV_FIXED`/`WRITEV_FIXED` are usable against it; on an error
-/// fall back to plain readv/writev. The errors are
+/// `Ok` means `READV_FIXED`/`WRITEV_FIXED` are usable against it. The errors are
 /// [`Reactor::register_buffer`]'s, plus [`RegisterError::NoReactor`].
 ///
 /// # Safety

@@ -249,7 +249,7 @@ async fn run_queue(conn: BlkConn, on_ctx: OnCtx<()>) {
     // its own until its terminal CQE.
     let sock = SharedFd::new(sock);
     let fd = sock.as_raw_fd();
-    let mut q: Queue<BlkReq, BlkReply> = Queue::install(QueueConfig {
+    let installed = Queue::install(QueueConfig {
         qid: 1,
         sqsize: depth,
         pool_bytes,
@@ -257,6 +257,15 @@ async fn run_queue(conn: BlkConn, on_ctx: OnCtx<()>) {
         send_arena_bytes: 0,
         teardown_budget: TEARDOWN_BUDGET,
     });
+    // Nothing is in flight yet, so dropping the socket and permit closes
+    // the connection cleanly.
+    let mut q: Queue<BlkReq, BlkReply> = match installed {
+        Ok(q) => q,
+        Err(e) => {
+            eprintln!("blk connection refused: {e}");
+            return;
+        }
+    };
     let core = Rc::clone(q.core());
     core.stats().owner.set(owner);
     on_ctx(ConnHandles {

@@ -11,7 +11,7 @@ use iotgt::engine::pool::{BufPool, PAGE};
 use iotgt::engine::queue::QueueCore;
 use iotgt::engine::slotq::{SendList, SlotState, Violation};
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown, Unwedge};
-use iotgt::uring::{QueueRuntime, Reactor, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, Reactor, RegisterError, RingConfig, ops};
 
 /// Toy command: an id to echo back after `delay_ms`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,8 +42,17 @@ fn cfg(sqsize: u16) -> QueueConfig<Req> {
     }
 }
 
+/// Install a queue; its pool always fits the lock limit.
+fn install(cfg: QueueConfig<Req>) -> Queue<Req, Reply> {
+    Queue::install(cfg).expect("pool registered")
+}
+
 /// A teardown budget short enough for the leak tests.
 const BUDGET: Duration = Duration::from_millis(50);
+
+/// Install cycles that a leaked fixed-buffer index would not survive: more
+/// than the table has slots.
+const CYCLES: usize = 1025;
 
 /// The request id whose exec never completes (a wedged backend op).
 const WEDGE: u32 = u32::MAX;
@@ -53,28 +62,18 @@ fn runtime() -> QueueRuntime {
 }
 
 #[test]
-fn install_without_runtime_skips_registration() {
-    let q: Queue<Req, Reply> = Queue::install(QueueConfig {
-        send_arena_bytes: 2 * PAGE,
-        ..cfg(4)
-    });
-    assert_eq!(q.core().slots().pool().buf_index(), None);
-    assert!(q.core().slots().pool().send_arena().is_none());
-    assert_eq!(q.core().sqsize(), 4);
-    drop(q);
+fn install_without_runtime_fails() {
+    let err = Queue::<Req, Reply>::install(cfg(4)).expect_err("no reactor to register with");
+    assert_eq!(err, RegisterError::NoReactor);
 }
 
 #[test]
 fn install_registers_arena_and_reserves_send_arena() {
     let rt = runtime();
     rt.block_on(async {
-        if !iotgt::uring::fixed_buffers_supported() {
-            eprintln!("kernel lacks fixed buffers; skipping");
-            return;
-        }
         let base = rt.reactor().fixed_buffers_free();
         let want = 2 * PAGE + 100;
-        let q: Queue<Req, Reply> = Queue::install(QueueConfig {
+        let q: Queue<Req, Reply> = install(QueueConfig {
             pool_bytes: 8 * PAGE,
             send_arena_bytes: want,
             ..cfg(4)
@@ -98,15 +97,11 @@ fn install_registers_arena_and_reserves_send_arena() {
 fn unstarted_drop_releases_fixed_buffer() {
     let rt = runtime();
     rt.block_on(async {
-        if !iotgt::uring::fixed_buffers_supported() {
-            eprintln!("kernel lacks fixed buffers; skipping");
-            return;
-        }
         let base = rt.reactor().fixed_buffers_free();
         // More cycles than the table has slots: a leaked index would run
-        // the table dry and a later install would come back `None`.
-        for i in 0..129 {
-            let q: Queue<Req, Reply> = Queue::install(cfg(4));
+        // the table dry and a later install would fail.
+        for i in 0..CYCLES {
+            let q: Queue<Req, Reply> = install(cfg(4));
             assert!(q.core().slots().pool().buf_index().is_some(), "cycle {i}");
             drop(q);
         }
@@ -169,7 +164,7 @@ fn started_queue(
     cfg: QueueConfig<Req>,
     exec: impl AsyncFn(u16, Req) -> Reply + 'static,
 ) -> (Queue<Req, Reply>, Got) {
-    let mut q = Queue::install(cfg);
+    let mut q = install(cfg);
     q.start(exec);
     let got = Rc::new(RefCell::new(Vec::new()));
     q.spawn_sender(echo_sender(
@@ -286,7 +281,7 @@ fn echo_round_trip_full_depth() {
 fn refused_begin_respond_skips_push() {
     let rt = runtime();
     rt.block_on(async {
-        let mut q: Queue<Req, Reply> = Queue::install(cfg(2));
+        let mut q: Queue<Req, Reply> = install(cfg(2));
         let core = Rc::clone(q.core());
         // A rogue exec that responds on its own: the loop's begin_respond
         // then finds the slot `Responding`, is refused, and poisons the
@@ -320,20 +315,17 @@ fn dropped_running_handle_leaks() {
     let rt = runtime();
     let reactor = Rc::clone(rt.reactor());
     let (pool, base) = rt.block_on(async {
-        let supported = iotgt::uring::fixed_buffers_supported();
         let base = rt.reactor().fixed_buffers_free();
         let strong = Rc::strong_count(&reactor);
-        let mut q: Queue<Req, Reply> = Queue::install(cfg(4));
+        let mut q: Queue<Req, Reply> = install(cfg(4));
         q.start(async |tag, req| echo(tag, req).await);
         let pool = Rc::downgrade(q.core().slots().pool());
         drop(q);
 
         let held = pool.upgrade().expect("arena alive");
-        assert_eq!(held.buf_index().is_some(), supported, "index still held");
+        assert!(held.buf_index().is_some(), "index still held");
         drop(held);
-        if supported {
-            assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
-        }
+        assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
         // The leak keeps the kernel slot, not the reactor.
         assert_eq!(Rc::strong_count(&reactor), strong);
         (pool, base)
@@ -341,10 +333,8 @@ fn dropped_running_handle_leaks() {
     // The LocalSet is gone and with it the slot tasks; the leaked queue
     // still holds the arena and its registration.
     let held = pool.upgrade().expect("arena outlives the slot tasks");
-    if rt.reactor().fixed_buffers_supported() {
-        assert!(held.buf_index().is_some());
-        assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
-    }
+    assert!(held.buf_index().is_some());
+    assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
 }
 
 #[test]
@@ -353,7 +343,7 @@ fn exec_closure_dropped_after_clean_shutdown() {
     rt.block_on(async {
         let token = Rc::new(());
         let weak = Rc::downgrade(&token);
-        let mut q: Queue<Req, Reply> = Queue::install(cfg(4));
+        let mut q: Queue<Req, Reply> = install(cfg(4));
         q.start(async move |tag, req| {
             std::hint::black_box(&token);
             echo(tag, req).await
@@ -378,12 +368,8 @@ fn exec_closure_dropped_after_clean_shutdown() {
 fn fixed_buffer_index_recycled_across_queues() {
     let rt = runtime();
     rt.block_on(async {
-        if !iotgt::uring::fixed_buffers_supported() {
-            eprintln!("kernel lacks fixed buffers; skipping");
-            return;
-        }
         let base = rt.reactor().fixed_buffers_free();
-        for i in 0..129 {
+        for i in 0..CYCLES {
             let (q, _got) = echo_queue(cfg(4));
             assert!(q.core().slots().pool().buf_index().is_some(), "cycle {i}");
             assert_eq!(q.shutdown(|_| {}, ()).await, Teardown::Clean, "cycle {i}");
@@ -471,10 +457,9 @@ fn unstarted_drop_with_executing_slot_leaks() {
     let rt = runtime();
     let reactor = Rc::clone(rt.reactor());
     rt.block_on(async {
-        let supported = iotgt::uring::fixed_buffers_supported();
         let base = rt.reactor().fixed_buffers_free();
         let strong = Rc::strong_count(&reactor);
-        let q: Queue<Req, Reply> = Queue::install(cfg(4));
+        let q: Queue<Req, Reply> = install(cfg(4));
         let pool = Rc::downgrade(q.core().slots().pool());
         // A transport that drives a slot itself (no `start`) can leave it
         // executing, i.e. inside a backend op that may reference slot
@@ -488,10 +473,8 @@ fn unstarted_drop_with_executing_slot_leaks() {
         drop(q);
 
         let held = pool.upgrade().expect("arena leaked, not freed");
-        assert_eq!(held.buf_index().is_some(), supported, "index still held");
-        if supported {
-            assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
-        }
+        assert!(held.buf_index().is_some(), "index still held");
+        assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
         // The leak keeps the kernel slot, not the reactor.
         assert_eq!(Rc::strong_count(&reactor), strong);
     });
@@ -501,7 +484,6 @@ fn unstarted_drop_with_executing_slot_leaks() {
 fn wedged_exec_leaks() {
     let rt = runtime();
     let weak = rt.block_on(async {
-        let supported = iotgt::uring::fixed_buffers_supported();
         let (q, _got) = echo_queue(QueueConfig {
             teardown_budget: BUDGET,
             ..cfg(4)
@@ -528,7 +510,7 @@ fn wedged_exec_leaks() {
         );
         assert!(!dropped.get(), "R must be leaked with the queue");
         let core = weak.upgrade().expect("queue leaked");
-        assert_eq!(core.slots().pool().buf_index().is_some(), supported);
+        assert!(core.slots().pool().buf_index().is_some());
         weak
     });
     // The LocalSet (and the wedged task with it) is gone; the leaked queue
@@ -540,7 +522,7 @@ fn wedged_exec_leaks() {
 fn wedged_sender_leaks() {
     let rt = runtime();
     rt.block_on(async {
-        let mut q: Queue<Req, Reply> = Queue::install(QueueConfig {
+        let mut q: Queue<Req, Reply> = install(QueueConfig {
             teardown_budget: BUDGET,
             ..cfg(4)
         });
@@ -572,7 +554,7 @@ fn stuck_sender_is_aborted_after_the_grace() {
     let rt = runtime();
     rt.block_on(async {
         let budget = Duration::from_millis(500);
-        let mut q: Queue<Req, Reply> = Queue::install(QueueConfig {
+        let mut q: Queue<Req, Reply> = install(QueueConfig {
             teardown_budget: budget,
             ..cfg(4)
         });
@@ -648,8 +630,7 @@ fn late_exec_alone_draws_no_abort() {
 fn panicked_sender_leaks() {
     let rt = runtime();
     rt.block_on(async {
-        let supported = iotgt::uring::fixed_buffers_supported();
-        let mut q: Queue<Req, Reply> = Queue::install(QueueConfig {
+        let mut q: Queue<Req, Reply> = install(QueueConfig {
             teardown_budget: BUDGET,
             ..cfg(4)
         });
@@ -680,7 +661,7 @@ fn panicked_sender_leaks() {
         );
         assert!(!dropped.get(), "R must be leaked with the queue");
         let pool = pool.upgrade().expect("arena alive");
-        assert_eq!(pool.buf_index().is_some(), supported, "index still held");
+        assert!(pool.buf_index().is_some(), "index still held");
     });
 }
 
@@ -754,10 +735,6 @@ impl Drop for PoolProbe {
 fn resources_dropped_after_fixed_buffer_release() {
     let rt = runtime();
     rt.block_on(async {
-        if !iotgt::uring::fixed_buffers_supported() {
-            eprintln!("kernel lacks fixed buffers; skipping");
-            return;
-        }
         let base = rt.reactor().fixed_buffers_free();
         let (q, _got) = echo_queue(cfg(4));
         // Without a registration there is nothing to release first, and
@@ -783,7 +760,6 @@ fn resources_dropped_after_fixed_buffer_release() {
 fn cancelled_shutdown_leaks() {
     let rt = runtime();
     rt.block_on(async {
-        let supported = iotgt::uring::fixed_buffers_supported();
         let base = rt.reactor().fixed_buffers_free();
         let (q, _got) = echo_queue(cfg(4));
         let pool = Rc::downgrade(q.core().slots().pool());
@@ -804,10 +780,8 @@ fn cancelled_shutdown_leaks() {
         }
         assert!(!dropped.get(), "R must be leaked with the queue");
         let pool = pool.upgrade().expect("arena alive");
-        if supported {
-            assert!(pool.buf_index().is_some(), "index still held");
-            assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
-        }
+        assert!(pool.buf_index().is_some(), "index still held");
+        assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
     });
 }
 
@@ -831,10 +805,6 @@ fn leaked_queue_releases_reactor_reference() {
     let rt = runtime();
     let reactor = Rc::clone(rt.reactor());
     rt.block_on(async {
-        if !iotgt::uring::fixed_buffers_supported() {
-            eprintln!("kernel lacks fixed buffers; skipping");
-            return;
-        }
         let strong = Rc::strong_count(&reactor);
         let base = rt.reactor().fixed_buffers_free();
 
@@ -938,7 +908,7 @@ fn pool_waiter_does_not_hold_up_teardown() {
     let rt = runtime();
     rt.block_on(async {
         for with_sender in [false, true] {
-            let mut q: Queue<Req, Reply> = Queue::install(QueueConfig {
+            let mut q: Queue<Req, Reply> = install(QueueConfig {
                 teardown_budget: BUDGET,
                 ..cfg(4)
             });

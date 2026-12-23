@@ -13,6 +13,6 @@ fn kernel_supports_phase1_features() {
 #[test]
 fn sendmsg_zc_supported_on_project_floor() {
     let features = iotgt::uring::probe().unwrap();
-    // SENDMSG_ZC is kernel 6.1+; the project floor is 6.11.
+    // SENDMSG_ZC is kernel 6.1+; the project floor is 6.15.
     assert!(features.sendmsg_zc);
 }

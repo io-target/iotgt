@@ -51,9 +51,11 @@ iotgt = { version = "0.1", default-features = false, features = ["control", "har
 
 ## Requirements
 
-- Linux ≥ 6.11 (`DEFER_TASKRUN` and multishot); the provided-buffer recv
-  ring needs incremental buffer rings (`IOU_PBUF_RING_INC`, ≥ 6.12),
-  and so does the test suite
+- Linux ≥ 6.15 (vectored fixed buffers, `READV_FIXED`/`WRITEV_FIXED`)
+- `RLIMIT_MEMLOCK` (`ulimit -l`) large enough for the data pools of all
+  connections, or `CAP_IPC_LOCK`: a connection whose pool cannot be
+  registered with io_uring is refused. The usual 8 MiB does not fit even
+  one default pool (8 MiB)
 - Rust ≥ 1.88
 - for the `rdma` feature: rdma-core headers and libclang (see
   [Features](#features))

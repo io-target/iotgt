@@ -6,7 +6,7 @@ with code in this repository.
 ## Project
 
 `iotgt` is a protocol-neutral storage-target engine on io_uring, in Rust
-(edition 2024, MSRV 1.88, Linux ≥ 6.11): one library crate, nine
+(edition 2024, MSRV 1.88, Linux ≥ 6.15): one library crate, nine
 modules. `docs/architecture.md` is the authoritative as-built spec —
 thread model, reactor, command-slot lifecycle, transport contract,
 module map. Keep it updated when behavior changes. `docs/roadmap.md`
