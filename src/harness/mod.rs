@@ -149,11 +149,8 @@ pub trait Transport: 'static {
     /// The harness drops this future at
     /// [`TargetConfig::handshake_timeout`], which can be at any of its await
     /// points. Dropping it must close the connection and drop `permit`:
-    /// keep both owned by the future, not by a task it spawned. The
-    /// `iotgt::rdma` listener keeps its own handle on every connection it
-    /// accepted, so an RDMA handshake that waits on its peer must also
-    /// disconnect the connection when dropped. Setup left to
-    /// [`Transport::run_queue`] is not covered and needs its own deadline.
+    /// keep both owned by the future, not by a task it spawned. Setup left
+    /// to [`Transport::run_queue`] is not covered and needs its own deadline.
     fn handshake(
         raw: Self::Raw,
         cfg: Arc<TargetConfig<Self::Config>>,

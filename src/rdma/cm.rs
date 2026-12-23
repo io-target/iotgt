@@ -30,7 +30,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use os_socketaddr::OsSocketAddr;
@@ -216,6 +216,26 @@ pub struct Identifier {
     inner: Arc<IdentifierInner>,
 }
 
+/// A handle on an `rdma_cm_id` that does not keep it alive: the listener's
+/// view of a connection that its transport owns.
+pub(in crate::rdma) struct WeakIdentifier {
+    inner: Weak<IdentifierInner>,
+}
+
+impl WeakIdentifier {
+    /// The id, while an [`Identifier`] of it is still alive. The returned
+    /// clone can be the last one, and dropping the last one destroys the
+    /// id: do that only once every event of the id is acked.
+    pub(in crate::rdma) fn upgrade(&self) -> Option<Identifier> {
+        self.inner.upgrade().map(|inner| Identifier { inner })
+    }
+
+    /// Whether an [`Identifier`] of the id is still alive.
+    pub(in crate::rdma) fn is_alive(&self) -> bool {
+        self.inner.strong_count() > 0
+    }
+}
+
 impl std::fmt::Debug for Identifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Identifier")
@@ -265,6 +285,13 @@ fn check_rc(rc: i32) -> io::Result<()> {
 }
 
 impl Identifier {
+    /// A handle that does not keep the id alive.
+    pub(in crate::rdma) fn downgrade(&self) -> WeakIdentifier {
+        WeakIdentifier {
+            inner: Arc::downgrade(&self.inner),
+        }
+    }
+
     /// Whether `raw` (an event's id pointer) is this id. Pointer comparison
     /// only — see the module identity rule.
     pub fn is_raw(&self, raw: *mut rdma_cm_id) -> bool {
@@ -492,6 +519,8 @@ pub enum EventType {
     RouteResolved,
     ConnectRequest,
     ConnectResponse,
+    ConnectError,
+    Unreachable,
     Rejected,
     Established,
     Disconnected,
@@ -508,6 +537,8 @@ impl From<u32> for EventType {
             t::RDMA_CM_EVENT_ROUTE_RESOLVED => EventType::RouteResolved,
             t::RDMA_CM_EVENT_CONNECT_REQUEST => EventType::ConnectRequest,
             t::RDMA_CM_EVENT_CONNECT_RESPONSE => EventType::ConnectResponse,
+            t::RDMA_CM_EVENT_CONNECT_ERROR => EventType::ConnectError,
+            t::RDMA_CM_EVENT_UNREACHABLE => EventType::Unreachable,
             t::RDMA_CM_EVENT_REJECTED => EventType::Rejected,
             t::RDMA_CM_EVENT_ESTABLISHED => EventType::Established,
             t::RDMA_CM_EVENT_DISCONNECTED => EventType::Disconnected,
