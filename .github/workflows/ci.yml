@@ -116,13 +116,17 @@ jobs:
       # environment condition, not a failure.
       - name: soft-RoCE (best effort)
         run: |
-          if sudo modprobe rdma_rxe 2>/dev/null; then
-            dev="$(ip -o -4 route show to default | awk '{print $5; exit}')"
-            sudo rdma link add rxe0 type rxe netdev "$dev" && rdma link show
+          if sudo modprobe rdma_rxe 2>/dev/null && sudo ip link add rxe-lo type dummy; then
+            # rxe gets a netdev and an address of its own. On a runner whose
+            # NIC is an RDMA device too (Azure's mana), the CM would resolve
+            # the NIC's address to that device, and the CM tests would hang.
+            ip=192.168.211.1
+            sudo ip addr add "$ip/24" dev rxe-lo
+            sudo ip link set rxe-lo up
+            sudo rdma link add rxe0 type rxe netdev rxe-lo && rdma link show
             # The CM tests bind this address and skip without it. The bind
             # needs the address's RoCE GID, which rxe adds asynchronously and
             # sometimes never: export the address only once the GID is there.
-            ip="$(ip -o -4 addr show dev "$dev" scope global | awk '{sub("/.*", "", $4); print $4; exit}')"
             gid="$(printf '0000:0000:0000:0000:0000:ffff:%02x%02x:%02x%02x' ${ip//./ })"
             for _ in $(seq 20); do
               if [ -n "$ip" ] && grep -qsx "$gid" /sys/class/infiniband/rxe0/ports/1/gids/*; then
@@ -133,7 +137,7 @@ jobs:
               sleep 0.5
             done
           else
-            echo "rdma_rxe unavailable; rxe gates will skip"
+            echo "rdma_rxe or a dummy netdev unavailable; rxe gates will skip"
           fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
