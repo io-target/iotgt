@@ -139,10 +139,12 @@ impl<A: CmAdmit> RdmaListener<A> {
                             return Ok(RdmaRaw { id, req, stop });
                         }
                         (Err(reject), id) => {
+                            // Ack first here too: `id` is dropped, and so
+                            // destroyed, at the end of this arm.
+                            event.ack().map_err(oerr)?;
                             if let Ok(id) = id {
                                 let _ = id.reject(&reject);
                             }
-                            event.ack().map_err(oerr)?;
                         }
                         (Ok(_), Err(e)) => {
                             tracing::warn!("rdma-cm connect request without cm_id: {e}");
@@ -164,13 +166,18 @@ impl<A: CmAdmit> RdmaListener<A> {
                     // manually-built QP isn't cm_id-associated, so
                     // rdma_disconnect doesn't flush it), and drop the slot —
                     // bounding `conns` across reconnects.
+                    //
+                    // The ack comes first. When the queue ended before the host
+                    // did, the slot's clone is the last one, and
+                    // `rdma_destroy_id` waits until every event of the id is
+                    // acked: with this one outstanding, it would never return.
                     let raw = event.raw_id();
+                    event.ack().map_err(oerr)?;
                     if let Some(pos) = self.conns.iter().position(|c| c.id.is_raw(raw)) {
                         let slot = self.conns.swap_remove(pos);
                         let _ = slot.id.disconnect();
                         slot.stop.notify_one();
                     }
-                    event.ack().map_err(oerr)?;
                 }
                 other => {
                     tracing::debug!("rdma-cm event {other:?}");
@@ -178,5 +185,171 @@ impl<A: CmAdmit> RdmaListener<A> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::net::SocketAddr;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use sideway::ibverbs::queue_pair::{GenericQueuePair, QueuePair};
+
+    use super::{CmAdmit, RdmaListener};
+    use crate::rdma::cm::{CmChannel, EventType, Identifier};
+    use crate::rdma::verbs::Rdma;
+    use crate::uring::{QueueRuntime, RingConfig, ops};
+
+    /// Admits a request whose private data starts with [`ADMIT`].
+    struct FirstByte;
+    const ADMIT: u8 = 1;
+    const REJECT: u8 = 2;
+    /// The status of a reject that `rdma_reject` sent (`IB_CM_REJ_CONSUMER_DEFINED`);
+    /// the kernel's own rejects have others.
+    const REJECTED_BY_LISTENER: i32 = 28;
+
+    impl CmAdmit for FirstByte {
+        type Req = ();
+        fn admit(private_data: &[u8]) -> Result<(), Vec<u8>> {
+            match private_data.first() {
+                Some(&ADMIT) => Ok(()),
+                _ => Err(vec![REJECT]),
+            }
+        }
+    }
+
+    /// A queue pair that gives a connection its number. It carries no data:
+    /// only the CM exchange is under test. The number has to be a real one,
+    /// as the kernel rejects a request that repeats a number in use as stale.
+    fn queue_pair() -> io::Result<GenericQueuePair> {
+        let rdma = Rdma::open_rxe()?.ok_or_else(|| io::Error::other("no active rxe device"))?;
+        let cq = rdma.create_cq(1)?;
+        rdma.create_rc_qp(&cq, &cq, 1, 1)
+    }
+
+    /// The host half of a connection.
+    struct Host {
+        id: Identifier,
+        _qp: GenericQueuePair,
+        _ch: CmChannel,
+    }
+
+    impl Host {
+        /// Connect to `dst` with `first` as private data; `None` when the
+        /// request is rejected.
+        async fn connect(dst: SocketAddr, first: u8) -> io::Result<Option<Host>> {
+            let ch = CmChannel::new()?;
+            let id = ch.create_id()?;
+            let qp = queue_pair()?;
+            let src = SocketAddr::new(dst.ip(), 0);
+            // A fresh rxe GID can lag: retry the synchronous failure.
+            let mut tries = 0;
+            while let Err(e) = id.resolve_addr(Some(src), dst, Duration::from_secs(5)) {
+                tries += 1;
+                if tries > 20 {
+                    return Err(e);
+                }
+                ops::sleep(Duration::from_millis(250))?.await?;
+            }
+            loop {
+                let event = ch.next_event().await?;
+                let kind = event.event_type();
+                let status = event.status();
+                event.ack()?;
+                match kind {
+                    EventType::AddressResolved => id.resolve_route(Duration::from_secs(5))?,
+                    EventType::RouteResolved => id.connect(qp.qp_number(), &[first], 1, 1)?,
+                    EventType::ConnectResponse => {
+                        id.establish()?;
+                        return Ok(Some(Host {
+                            id,
+                            _qp: qp,
+                            _ch: ch,
+                        }));
+                    }
+                    // The listener's own reject, not the kernel's.
+                    EventType::Rejected if status == REJECTED_BY_LISTENER => return Ok(None),
+                    other => {
+                        return Err(io::Error::other(format!(
+                            "host CM event {other:?}, status {status}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`Host::connect`], given up after 5 s: a blocked listener does not
+    /// answer.
+    async fn connect(dst: SocketAddr, first: u8, round: u32) -> io::Result<Option<Host>> {
+        tokio::select! {
+            r = Host::connect(dst, first) => r,
+            r = ops::sleep(Duration::from_secs(5))? => {
+                r?;
+                Err(io::Error::other(format!("round {round}: the listener does not answer")))
+            }
+        }
+    }
+
+    /// The listener goes on accepting after a rejected request, and after a
+    /// host has disconnected from a connection that the target closed first:
+    /// the listener then holds the connection's last cm_id, and destroying
+    /// it with the event not yet acknowledged never returns.
+    ///
+    /// Skips without an rxe device or `IOTGT_RXE_IP` (the rxe netdev's IP).
+    #[test]
+    fn rxe_listener_accepts_after_a_close_by_the_target() -> io::Result<()> {
+        let ip = std::env::var("IOTGT_RXE_IP")
+            .ok()
+            .filter(|ip| !ip.is_empty());
+        let (Some(_), Some(ip)) = (Rdma::open_rxe()?, ip) else {
+            eprintln!("skip rxe_listener_accepts: no active rxe device or IOTGT_RXE_IP unset");
+            return Ok(());
+        };
+        let addr: SocketAddr = format!("{ip}:18519").parse().expect("addr");
+        // On a thread of its own, as in a target, so that a listener that
+        // blocks does not block the test. It is never joined.
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (closed_tx, closed_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+            rt.block_on(async move {
+                let mut listener = RdmaListener::<FirstByte>::bind(addr).await.unwrap();
+                let _ = ready_tx.send(());
+                loop {
+                    let raw = listener.accept().await.unwrap();
+                    let qp = queue_pair().unwrap();
+                    raw.id.accept(qp.qp_number(), &[], 1, 1).unwrap();
+                    // The target closes first: from here on the listener
+                    // has the only cm_id.
+                    drop(raw);
+                    let _ = closed_tx.send(());
+                }
+            });
+        });
+
+        let rt = QueueRuntime::new(RingConfig::default())?;
+        // `bind` itself retries for 30 s while the rxe GID is missing.
+        ready_rx
+            .recv_timeout(Duration::from_secs(40))
+            .expect("the listener is bound");
+        rt.block_on(async move {
+            for round in 0..3 {
+                let rejected = connect(addr, REJECT, round).await?;
+                assert!(rejected.is_none(), "round {round}: not admitted");
+                let host = connect(addr, ADMIT, round).await?;
+                let host = host.unwrap_or_else(|| panic!("round {round}: rejected"));
+                closed_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the target has closed its side");
+                host.id.disconnect()?;
+                // Let the listener handle the disconnect before the next
+                // request arrives.
+                ops::sleep(Duration::from_millis(200))?.await?;
+            }
+            Ok(())
+        })
     }
 }
