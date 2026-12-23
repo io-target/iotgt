@@ -201,9 +201,10 @@ unsafe impl Sync for IdentifierInner {}
 
 impl Drop for IdentifierInner {
     fn drop(&mut self) {
-        // SAFETY: we own the id (created or adopted exactly once); librdmacm
-        // requires any queued events to be acked first, which [`Event`]'s
-        // ack-on-drop guarantees for events already retrieved.
+        // SAFETY: we own the id (created or adopted exactly once).
+        //
+        // This blocks until every retrieved event of the id is acked, so the
+        // last clone must not be dropped while this thread still holds one.
         unsafe { rdma_destroy_id(self.id.as_ptr()) };
     }
 }
