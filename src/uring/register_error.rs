@@ -9,8 +9,9 @@ use std::io;
 /// can change. `Copy`, so a failed file registration is memoized without
 /// allocating.
 ///
-/// Converting to [`io::Error`] keeps the kernel's errno
-/// ([`io::Error::raw_os_error`]) for [`Refused`](Self::Refused).
+/// Converting to [`io::Error`] keeps this error, and so its text, as the
+/// inner error. [`io::Error::raw_os_error`] is then `None`: for the errno,
+/// downcast [`io::Error::get_ref`] to this type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RegisterError {
@@ -79,10 +80,11 @@ impl std::error::Error for RegisterError {}
 
 impl From<RegisterError> for io::Error {
     fn from(err: RegisterError) -> io::Error {
-        match err {
-            RegisterError::Refused(errno) => io::Error::from_raw_os_error(errno),
-            RegisterError::Unsupported => io::Error::new(io::ErrorKind::Unsupported, err),
-            RegisterError::NoReactor | RegisterError::TableFull => io::Error::other(err),
-        }
+        let kind = match err {
+            RegisterError::Refused(errno) => io::Error::from_raw_os_error(errno).kind(),
+            RegisterError::Unsupported => io::ErrorKind::Unsupported,
+            RegisterError::NoReactor | RegisterError::TableFull => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, err)
     }
 }
