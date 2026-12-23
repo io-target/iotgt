@@ -165,10 +165,10 @@ impl BufRing {
     ///
     /// The caller falls back to the classic recv path. Fails when the bgid
     /// pool is exhausted, a sub-buffer can't be registered as a fixed buffer
-    /// (the converted [`RegisterError`](crate::uring::RegisterError): the
-    /// kernel's errno if it refused), or the kernel can't register the
-    /// buf_ring. Any partial setup is fully unwound first (fixed buffers
-    /// unregistered, bgid returned).
+    /// (the inner error is then the
+    /// [`RegisterError`](crate::uring::RegisterError)), or the kernel can't
+    /// register the buf_ring. Any partial setup is fully unwound first
+    /// (fixed buffers unregistered, bgid returned).
     pub fn for_connection(ring_bytes: usize) -> io::Result<Rc<BufRing>> {
         let bgid = alloc_bgid().ok_or_else(|| io::Error::other("no free buffer-group id"))?;
         Self::build(bgid, true, true, ring_bytes).inspect_err(|_| free_bgid(bgid))

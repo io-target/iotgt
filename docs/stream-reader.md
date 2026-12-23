@@ -201,7 +201,7 @@ userspace, so two readers would mix their bytes.
 |---|---|
 | Sub-buffers | Exactly 2 (`NBUFS`), each `ring_bytes / 2` rounded down to a page, at least one page |
 | Mode | Incremental (`IOU_PBUF_RING_INC`): one buffer takes many CQEs at a rising offset while `F_BUF_MORE` is set |
-| Fixed buffers | Each sub-buffer is registered, so the backend can `WRITE_FIXED` from it. If registration fails, `for_connection` returns the error, with the kernel's errno if it refused, and the transport falls back to classic |
+| Fixed buffers | Each sub-buffer is registered, so the backend can `WRITE_FIXED` from it. If registration fails, `for_connection` returns an `io::Error` holding the `RegisterError`, and the transport falls back to classic |
 | `bgid` | From a thread-local pool (64 ids); freed on drop |
 | Size | `ring_bytes` per connection, chosen by the transport (`iotgt-nvme`: `--recv-buf-mb`, default 0 = off) |
 

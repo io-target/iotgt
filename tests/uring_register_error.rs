@@ -96,6 +96,11 @@ fn register(reactor: &Reactor, buf: &[u8]) -> Result<u16, RegisterError> {
 #[repr(align(4096))]
 struct Page([u8; 4096]);
 
+/// The [`RegisterError`] inside an `io::Error`.
+fn inner(err: &std::io::Error) -> Option<RegisterError> {
+    err.get_ref()?.downcast_ref().copied()
+}
+
 fn install(pool_bytes: usize) -> Result<Queue<u32, u32>, RegisterError> {
     Queue::install(QueueConfig {
         qid: 1,
@@ -129,7 +134,7 @@ fn memlock_refusal_is_enomem() {
     // The layers above pass the reason on.
     assert_eq!(install(BIG).expect_err("past the lock limit"), enomem);
     let err = BufRing::for_connection(BIG).expect_err("past the lock limit");
-    assert_eq!(err.raw_os_error(), Some(libc::ENOMEM), "{err}");
+    assert_eq!(inner(&err), Some(enomem), "{err}");
 
     assert_eq!(reactor.fixed_buffers_free(), free, "a refusal took a slot");
 }
@@ -189,8 +194,7 @@ fn full_buffer_table_is_table_full() {
         RegisterError::TableFull
     );
     let err = BufRing::for_connection(8192).expect_err("no slot left");
-    assert_eq!(err.raw_os_error(), None);
-    assert_eq!(err.to_string(), RegisterError::TableFull.to_string());
+    assert_eq!(inner(&err), Some(RegisterError::TableFull), "{err}");
 }
 
 /// The fixed-buffer table is a free-list of indices: distinct on the way out,
@@ -318,7 +322,8 @@ fn no_runtime_is_no_reactor() {
     );
 }
 
-/// The text a transport logs names the fix.
+/// The text a transport logs names the fix, also when it passes the error on
+/// as an `io::Error`.
 #[test]
 fn errors_say_what_to_change() {
     for (err, fix) in [
@@ -328,5 +333,8 @@ fn errors_say_what_to_change() {
         (RegisterError::Unsupported, "Linux 6.15"),
     ] {
         assert!(err.to_string().contains(fix), "{err}");
+        let io = std::io::Error::from(err);
+        assert_eq!(io.to_string(), err.to_string());
+        assert_eq!(inner(&io), Some(err));
     }
 }
