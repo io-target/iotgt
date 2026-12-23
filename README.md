@@ -52,10 +52,12 @@ iotgt = { version = "0.1", default-features = false, features = ["control", "har
 ## Requirements
 
 - Linux ≥ 6.15 (vectored fixed buffers, `READV_FIXED`/`WRITEV_FIXED`)
-- `RLIMIT_MEMLOCK` (`ulimit -l`) large enough for the data pools of all
-  connections, or `CAP_IPC_LOCK`: a connection whose pool cannot be
-  registered with io_uring is refused. The usual 8 MiB does not fit even
-  one default pool (8 MiB)
+- `CAP_IPC_LOCK`, or an `RLIMIT_MEMLOCK` (`ulimit -l`) with headroom above
+  the data pools of all connections: a connection whose pool cannot be
+  registered with io_uring is refused. The limit is per user, and recv
+  rings, zero-copy sends in flight, pools still being torn down and, on
+  some kernels, the io_uring rings count against it too. The usual 8 MiB
+  is too small for the default pool (8 MiB)
 - Rust ≥ 1.88
 - for the `rdma` feature: rdma-core headers and libclang (see
   [Features](#features))
