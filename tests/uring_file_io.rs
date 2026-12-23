@@ -3,7 +3,7 @@
 use std::os::fd::{AsFd, AsRawFd};
 
 use iotgt::uring::ops::SharedFd;
-use iotgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, RegisterError, RingConfig, ops};
 
 #[test]
 fn write_fsync_read_roundtrip() {
@@ -122,9 +122,12 @@ fn writev_readv_fixed_roundtrip() {
         // through a reference while a fixed read is in flight. A failed
         // assertion unwinds with the slot still registered and no op in
         // flight (each is awaited to completion); tolerated in a test.
-        let Some(idx) = (unsafe { reactor.register_buffer(buf.as_ptr(), buf.len()) }) else {
-            eprintln!("kernel lacks READV_FIXED/WRITEV_FIXED; skipping");
-            return;
+        let idx = match unsafe { reactor.register_buffer(buf.as_ptr(), buf.len()) } {
+            Ok(idx) => idx,
+            Err(e) => {
+                eprintln!("skip: {e}");
+                return;
+            }
         };
 
         // Source: [0x11 ×4096][0x22 ×2048] at the front of the registered buf.
@@ -205,19 +208,19 @@ fn fixed_file_writev_readv_roundtrip() {
         // kernel supports it, registration must succeed; otherwise fall back to
         // the raw fd so the round-trip still exercises the data path.
         let target = match reactor.fixed_file_index(file.as_fd()) {
-            Some(idx) => {
+            Ok(idx) => {
                 assert!(
                     iotgt::uring::fixed_files_supported(),
                     "got a fixed-file index but support reported false"
                 );
                 ops::BackendFd::Fixed(idx)
             }
-            None => {
+            Err(e) => {
                 assert!(
                     !iotgt::uring::fixed_files_supported(),
-                    "no index handed out despite fixed-file support"
+                    "no index handed out despite fixed-file support: {e}"
                 );
-                eprintln!("kernel lacks fixed-file table; falling back to Raw");
+                eprintln!("{e}; falling back to Raw");
                 ops::BackendFd::Raw(fd)
             }
         };
@@ -225,7 +228,7 @@ fn fixed_file_writev_readv_roundtrip() {
         assert!(
             matches!(
                 (target, reactor.fixed_file_index(file.as_fd())),
-                (ops::BackendFd::Fixed(a), Some(b)) if a == b
+                (ops::BackendFd::Fixed(a), Ok(b)) if a == b
             ) || matches!(target, ops::BackendFd::Raw(_)),
             "fixed-file index not stable across lookups"
         );
@@ -299,9 +302,12 @@ fn fixed_buffer_table_accounting() {
 
     // Drain the whole table; every slot hands out a distinct index.
     let mut idxs = Vec::new();
-    while let Some(i) = register() {
-        idxs.push(i);
-    }
+    let full = loop {
+        match register() {
+            Ok(i) => idxs.push(i),
+            Err(e) => break e,
+        }
+    };
     assert!(!idxs.is_empty(), "supported but no slots handed out");
     let mut uniq = idxs.clone();
     uniq.sort_unstable();
@@ -309,15 +315,21 @@ fn fixed_buffer_table_accounting() {
     assert_eq!(uniq.len(), idxs.len(), "duplicate indices handed out");
 
     // Full table declines further registration (the connection then falls
-    // back to plain readv/writev).
-    assert!(register().is_none(), "expected None when the table is full");
+    // back to plain readv/writev). A low RLIMIT_MEMLOCK can stop the loop
+    // first; that is not checked again, as other rings share the limit and
+    // may free some at any time.
+    if full != RegisterError::Refused(libc::ENOMEM) {
+        assert_eq!(full, RegisterError::TableFull);
+        assert_eq!(reactor.fixed_buffers_free(), 0);
+        assert_eq!(register(), Err(RegisterError::TableFull));
+    }
 
     // Releasing one slot frees exactly it for reuse.
     let freed = idxs.pop().unwrap();
     reactor.unregister_buffer(freed);
     assert_eq!(
         register(),
-        Some(freed),
+        Ok(freed),
         "released index should be the one reused"
     );
 

@@ -347,6 +347,7 @@ Each queue thread runs a `QueueRuntime`:
 | Operation lifecycle | first poll: claim a slab entry (`user_data` = its key), queue the SQE (no syscall), store the waker. On the CQE: store `(res, flags)` and wake |
 | Parking | no `io_uring_enter` while tasks run. When idle: reap, run transport park-probes (RDMA CQ drain), then `submit_and_wait(1)` with a 1 s safety timeout. So: one syscall per idle → busy change, none under full load |
 | Poll mode | a transport can make the park hook spin instead of sleep (`iotgt-nvme`'s RDMA `--poll`) |
+| Fixed tables | 64 buffer slots and 64 file slots per ring, reserved at ring setup. Registration is best effort. A failure is a `RegisterError`: `NoReactor`, `Unsupported` (kernel gap), `TableFull`, or `Refused(errno)`. `Refused(ENOMEM)` on a buffer is nearly always `RLIMIT_MEMLOCK`; `Refused(EMFILE)` on every file means `RLIMIT_NOFILE` is below 64. Test: `tests/uring_register_error.rs` |
 | Timers | `IORING_OP_TIMEOUT` futures. The control thread uses Tokio time |
 | Cancellation | the **slab entry** owns kernel-visible memory, not the future, and holds a `SharedFd` clone of the socket or eventfd it names: a socket op takes `&SharedFd`, so its fd cannot close, and its number cannot be reused, before the final CQE. A dropped future marks its entry orphaned. The reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the final CQE. Disk ops take a `BackendFd` instead and are `unsafe`: the backend keeps its file open. Test: `tests/uring_drop_stress.rs` |
 
@@ -402,7 +403,9 @@ finishes setup in `run_queue` needs its own deadline there.
 
 **2. Install (queue thread).** `Queue::install` allocates the slots, the
 send list and the buffer pool, and registers the pool as an io_uring
-fixed buffer. `Queue::start(exec)` spawns one task per slot. All memory
+fixed buffer. If that fails, IO still works through plain
+`readv`/`writev`, and `Queue::register_error()` says why (§4, "Fixed
+tables"). `Queue::start(exec)` spawns one task per slot. All memory
 is allocated here, once, on the owning thread (NUMA first-touch).
 
 **3. Receive.** Get a tag, fill the slot, call `submit`.

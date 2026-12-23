@@ -105,9 +105,12 @@ fn zc_vectored_fixed_buf_send() {
         // returns. A failed assertion unwinds with the slot still
         // registered; the kernel keeps its own pin on the pages and this
         // test only sends from them, so that is tolerated in a test.
-        let Some(idx) = (unsafe { reactor.register_buffer(arena.as_ptr(), arena.len()) }) else {
-            eprintln!("skip: buffer registration failed");
-            return;
+        let idx = match unsafe { reactor.register_buffer(arena.as_ptr(), arena.len()) } {
+            Ok(idx) => idx,
+            Err(e) => {
+                eprintln!("skip: {e}");
+                return;
+            }
         };
         let (hdr_len, pay_len) = (4usize, 32 * 1024usize);
         let iovs = [

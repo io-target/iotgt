@@ -310,9 +310,9 @@ pub struct BufPool {
     /// that cannot be served at once returns `None` instead of parking.
     closed: Cell<bool>,
     /// io_uring fixed-buffer index for the whole arena, set once the
-    /// transport registers it (`None` until then, or when the kernel lacks
-    /// fixed-buffer support). Pool leases carry it to the backend so disk IO
-    /// can use `READV_FIXED`/`WRITEV_FIXED`.
+    /// transport registers it (`None` until then, or if that failed). Pool
+    /// leases carry it to the backend so disk IO can use
+    /// `READV_FIXED`/`WRITEV_FIXED`.
     buf_index: Cell<Option<u16>>,
     /// Page-aligned region carved from the arena for the send path's header
     /// gather (`reserve_arena`), shared with payloads under one `buf_index` so

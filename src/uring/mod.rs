@@ -32,6 +32,7 @@ mod op;
 pub mod ops;
 mod probe;
 mod reactor;
+mod register_error;
 mod runtime;
 pub mod sendbatch;
 
@@ -42,6 +43,7 @@ pub(crate) use fixed::fixed_buffers_free;
 pub(crate) use fixed::register_fixed_buffer;
 pub use probe::{Features, probe};
 pub use reactor::{Reactor, ReactorStats, RingConfig};
+pub use register_error::RegisterError;
 pub use runtime::QueueRuntime;
 
 /// Lifetime ring counters of the current thread's reactor.
@@ -87,9 +89,9 @@ pub fn remove_park_probe(id: u64) {
     }
 }
 
-/// Whether the current thread's reactor supports the fixed-buffer table —
-/// lets a `None` from [`Reactor::register_buffer`] be reported as "no kernel
-/// support" vs "table full". `false` if there is no live reactor.
+/// Whether the current thread's reactor has a fixed-buffer table; `false` if
+/// there is no live reactor. Why a registration failed is in its
+/// [`RegisterError`]. See [`Reactor::fixed_buffers_supported`].
 pub fn fixed_buffers_supported() -> bool {
     reactor::Reactor::current()
         .map(|r| r.fixed_buffers_supported())
@@ -97,22 +99,21 @@ pub fn fixed_buffers_supported() -> bool {
 }
 
 /// Fixed-file table index for `fd` on the current thread's reactor, lazily
-/// registering it on first use — `Some(idx)` means disk ops may address `fd`
-/// via [`ops::BackendFd::Fixed`], `None` means use [`ops::BackendFd::Raw`]. `None` when
-/// there is no live reactor. See [`Reactor::fixed_file_index`].
+/// registering it on first use — `Ok(idx)` means disk ops may address `fd`
+/// via [`ops::BackendFd::Fixed`], an error means use [`ops::BackendFd::Raw`].
+/// See [`Reactor::fixed_file_index`].
 ///
 /// As with [`register_fixed_buffer`], the returned index is valid only on the
 /// reactor that minted it (the calling thread's); reactor handles are `!Send`,
 /// so an index can never reach another thread's ring.
-pub(crate) fn fixed_file_index(fd: std::os::fd::BorrowedFd<'_>) -> Option<u16> {
+pub(crate) fn fixed_file_index(fd: std::os::fd::BorrowedFd<'_>) -> Result<u16, RegisterError> {
     reactor::Reactor::current()
-        .ok()
-        .and_then(|r| r.fixed_file_index(fd))
+        .map_err(|_| RegisterError::NoReactor)?
+        .fixed_file_index(fd)
 }
 
-/// Whether the current thread's reactor supports the fixed-file table — lets a
-/// `None` from [`Reactor::fixed_file_index`] be reported as "no kernel support" vs
-/// "table full". `false` if there is no live reactor.
+/// Whether the current thread's reactor has a fixed-file table; `false` if
+/// there is no live reactor. See [`Reactor::fixed_files_supported`].
 pub fn fixed_files_supported() -> bool {
     reactor::Reactor::current()
         .map(|r| r.fixed_files_supported())
