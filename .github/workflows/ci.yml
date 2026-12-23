@@ -119,6 +119,19 @@ jobs:
           if sudo modprobe rdma_rxe 2>/dev/null; then
             dev="$(ip -o -4 route show to default | awk '{print $5; exit}')"
             sudo rdma link add rxe0 type rxe netdev "$dev" && rdma link show
+            # The CM tests bind this address and skip without it. The bind
+            # needs the address's RoCE GID, which rxe adds asynchronously and
+            # sometimes never: export the address only once the GID is there.
+            ip="$(ip -o -4 addr show dev "$dev" scope global | awk '{sub("/.*", "", $4); print $4; exit}')"
+            gid="$(printf '0000:0000:0000:0000:0000:ffff:%02x%02x:%02x%02x' ${ip//./ })"
+            for _ in $(seq 20); do
+              if [ -n "$ip" ] && grep -qsx "$gid" /sys/class/infiniband/rxe0/ports/1/gids/*; then
+                echo "IOTGT_RXE_IP=$ip" >> "$GITHUB_ENV"
+                echo "rxe GID ready for $ip"
+                break
+              fi
+              sleep 0.5
+            done
           else
             echo "rdma_rxe unavailable; rxe gates will skip"
           fi
