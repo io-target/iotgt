@@ -350,6 +350,7 @@ Each queue thread runs a `QueueRuntime`:
 | Fixed tables | 1024 buffer slots and 64 file slots per ring, reserved at ring setup. A connection's data pool must register, or it is refused (§5, Install); a queue thread whose ring gets no buffer table does not start, and `harness::spawn` fails on a kernel without the ops; a backend file that cannot stays on its plain fd. A failure is a `RegisterError`: `NoReactor`, `Unsupported` (kernel before 6.15), `TableFull`, or `Refused(errno)`. `Refused(ENOMEM)` on a buffer is nearly always `RLIMIT_MEMLOCK`; `Refused(EMFILE)` on every file means `RLIMIT_NOFILE` is below 64. Test: `tests/uring_register_error.rs` |
 | Timers | `IORING_OP_TIMEOUT` futures. The control thread uses Tokio time |
 | Cancellation | the **slab entry** owns kernel-visible memory, not the future, and holds a `SharedFd` clone of the socket or eventfd it names: a socket op takes `&SharedFd`, so its fd cannot close, and its number cannot be reused, before the final CQE. A dropped future marks its entry orphaned. The reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the final CQE. Disk ops take a `BackendFd` instead and are `unsafe`: the backend keeps its file open. Test: `tests/uring_drop_stress.rs` |
+| Fixed files | a slot in the ring's file table belongs to one open `BackendFile`, never to an fd number. Dropping the file, on any thread, bumps a process-wide count. Each reactor compares that count (one atomic load) when it parks and before it registers a file. If it moved, and no abandoned disk op is still in flight, the reactor clears the closed files' slots; an idle thread does so within its 1 s park timeout. A queue thread that lets go last closes the fd on a short-lived, unpinned thread, as a close can be slow. Test: `tests/backend_fd_reuse.rs` |
 
 **Runtime cost of holding the fd.** The `SharedFd` clone in the slab
 entry is not free. Every socket op now does a reference-count increment
@@ -681,7 +682,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Unit | per module (`cargo test`) |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
-| Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/backend_file_backend.rs` |
+| Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/backend_file_backend.rs`, `tests/backend_fd_reuse.rs` |
 | Frontend | `tests/blk_frontend.rs`: the `blk` protocol end to end, with no NVMe code |
 | RDMA | `rxe_` loopback tests, run inside a VM by `iotgt-nvme`'s [`testing/run_rdma_loopback.sh`](https://github.com/io-target/iotgt-nvme/blob/main/testing/run_rdma_loopback.sh) |
 
