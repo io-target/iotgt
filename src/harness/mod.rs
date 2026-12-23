@@ -145,6 +145,15 @@ pub trait Transport: 'static {
     /// Complete the handshake, yielding where to route the connection and
     /// the queue `Conn`. Spawned per connection so a slow or hostile
     /// handshake never blocks [`Transport::accept`].
+    ///
+    /// The harness drops this future at
+    /// [`TargetConfig::handshake_timeout`], which can be at any of its await
+    /// points. Dropping it must close the connection and drop `permit`:
+    /// keep both owned by the future, not by a task it spawned. The
+    /// `iotgt::rdma` listener keeps its own handle on every connection it
+    /// accepted, so an RDMA handshake that waits on its peer must also
+    /// disconnect the connection when dropped. Setup left to
+    /// [`Transport::run_queue`] is not covered and needs its own deadline.
     fn handshake(
         raw: Self::Raw,
         cfg: Arc<TargetConfig<Self::Config>>,
@@ -156,6 +165,10 @@ pub trait Transport: 'static {
     /// runs once the dispatch context exists.
     fn run_queue(conn: Self::Conn, on_ctx: OnCtx<Self::Event>) -> impl Future<Output = ()>;
 }
+
+/// A [`TargetConfig::handshake_timeout`] for frontends with no reason to
+/// pick their own.
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Target configuration: the engine knobs the harness owns, plus the
 /// protocol's own configuration in [`TargetConfig::proto`].
@@ -176,6 +189,14 @@ pub struct TargetConfig<P> {
     /// connections, respawning it on the next connect; `None` keeps the
     /// pool alive for the process lifetime once spawned.
     pub idle_teardown: Option<Duration>,
+    /// Time limit on one [`Transport::handshake`], starting right after the
+    /// accept. When it passes, the handshake future is dropped, which closes
+    /// the connection and frees its slot, so a peer that stops sending holds
+    /// one of the limited connection slots no longer than this. It does not
+    /// cover [`Transport::run_queue`]. Zero does not mean "no limit": it
+    /// fails every handshake that has to wait.
+    /// [`DEFAULT_HANDSHAKE_TIMEOUT`] suits most frontends.
+    pub handshake_timeout: Duration,
     /// Protocol-owned configuration.
     pub proto: P,
 }
@@ -975,7 +996,19 @@ fn handle_accept<T: Transport>(
     let port = Arc::clone(port);
     let next = Rc::clone(next);
     tokio::task::spawn_local(async move {
-        match T::handshake(raw, config, port, permit).await {
+        let limit = config.handshake_timeout;
+        let handshake = T::handshake(raw, config, port, permit);
+        // At the deadline this drops the handshake, and with it the
+        // connection and its permit.
+        let done = tokio::time::timeout(limit, handshake)
+            .await
+            .unwrap_or_else(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("handshake not finished within {limit:?}"),
+                ))
+            });
+        match done {
             Ok((to, conn)) => {
                 if let Err(conn) = route(to, &admin_tx, &io_txs, &next, conn) {
                     if to != Route::Admin && io_txs.is_empty() {

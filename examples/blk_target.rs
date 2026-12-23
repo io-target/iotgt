@@ -31,8 +31,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use blk_common::{BLOCK, BlkClient, BlkConfig, BlkTransport, STATUS_RANGE, status_of};
-use iotgt::harness::TargetConfig;
 use iotgt::harness::client::ctl_request;
+use iotgt::harness::{DEFAULT_HANDSHAKE_TIMEOUT, TargetConfig};
 use serde_json::Value;
 
 /// Store size in MiB.
@@ -75,9 +75,11 @@ fn start() -> io::Result<Target> {
         queue_buf_bytes: 256 * 1024,
         control_socket: Some(socket.clone()),
         idle_teardown: None,
+        handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
         proto: BlkConfig {
             size_mb: SIZE_MB,
             queue_depth: 8,
+            hello_len: 0,
         },
     })?;
     Ok(Target {
