@@ -319,10 +319,11 @@ fn fallocate_punch_hole_zeroes() {
 
 #[test]
 fn block_discard_on_regular_file_is_rejected() {
-    // A regular file has no uring_cmd handler, so the kernel answers
-    // BLOCK_URING_CMD_DISCARD with an error — the round trip proves the op
-    // is wired (SQE built, CQE reaped, errno surfaced) without needing a
-    // block device; the real discard is gated in the VM.
+    // No regular file implements BLOCK_URING_CMD_DISCARD: most filesystems
+    // have no uring_cmd handler (EOPNOTSUPP), and btrfs has one that does not
+    // know the command (EINVAL). The round trip proves the op is wired (SQE
+    // built, CQE reaped, errno surfaced) without needing a block device; the
+    // real discard is gated in the VM.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("notablockdev");
     let file = std::fs::OpenOptions::new()
@@ -341,9 +342,9 @@ fn block_discard_on_regular_file_is_rejected() {
         let err = unsafe { ops::block_discard(ops::BackendFd::Raw(fd), 0, 4096) }
             .unwrap()
             .await
-            .expect_err("regular files do not implement uring_cmd");
+            .expect_err("regular files do not implement the block discard");
         assert!(
-            err.raw_os_error() == Some(libc::EOPNOTSUPP),
+            matches!(err.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EINVAL)),
             "unexpected errno: {err}"
         );
     });
