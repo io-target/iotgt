@@ -90,7 +90,7 @@ fn zc_vectored_fixed_buf_send() {
     let reactor = rt.reactor().clone();
 
     rt.block_on(async move {
-        if !reactor.fixed_buffers_supported() {
+        if reactor.fixed_buffer_table().is_err() {
             eprintln!("skip: no fixed-buffer support");
             return;
         }

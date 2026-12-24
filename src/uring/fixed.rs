@@ -97,7 +97,7 @@ mod tests {
     fn fixed_buffer_guard_returns_slot_on_drop() {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async {
-            if !crate::uring::fixed_buffers_supported() {
+            if rt.reactor().fixed_buffer_table().is_err() {
                 eprintln!("kernel lacks fixed buffers; skipping");
                 return;
             }
@@ -120,7 +120,7 @@ mod tests {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         let reactor = Rc::clone(rt.reactor());
         rt.block_on(async {
-            if !crate::uring::fixed_buffers_supported() {
+            if reactor.fixed_buffer_table().is_err() {
                 eprintln!("kernel lacks fixed buffers; skipping");
                 return;
             }

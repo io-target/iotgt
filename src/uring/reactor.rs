@@ -694,16 +694,9 @@ impl Reactor {
 
     /// Why this ring has no fixed-buffer table, if it has none. It never gets
     /// one later, so every [`register_buffer`](Self::register_buffer) then
-    /// fails with this error.
+    /// fails with this error. `Ok` does not mean the next one succeeds.
     pub fn fixed_buffer_table(&self) -> Result<(), RegisterError> {
         self.bufs.table
-    }
-
-    /// Whether this ring has a fixed-buffer table at all. When false, every
-    /// [`register_buffer`](Self::register_buffer) fails, with the reason.
-    /// True does not mean the next one succeeds.
-    pub fn fixed_buffers_supported(&self) -> bool {
-        self.bufs.table.is_ok()
     }
 
     /// Number of unclaimed slots in the fixed-buffer table.
@@ -829,10 +822,10 @@ impl Reactor {
         self.files.release(idx);
     }
 
-    /// Whether this ring has a fixed-file table at all. When false, every
-    /// [`fixed_file_index`](Self::fixed_file_index) fails, with the reason.
-    pub fn fixed_files_supported(&self) -> bool {
-        self.files.table.is_ok()
+    /// Why this ring has no fixed-file table, if it has none. Every
+    /// [`fixed_file_index`](Self::fixed_file_index) then fails with this error.
+    pub fn fixed_file_table(&self) -> Result<(), RegisterError> {
+        self.files.table
     }
 
     /// Register a provided-buffer ring (`bgid`) for incremental multishot
