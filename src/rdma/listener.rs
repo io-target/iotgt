@@ -221,7 +221,7 @@ mod tests {
 
     use sideway::ibverbs::queue_pair::{GenericQueuePair, QueuePair};
 
-    use super::{CmAdmit, RdmaListener};
+    use super::{CmAdmit, RdmaListener, RdmaRaw};
     use crate::rdma::cm::{CmChannel, EventType, Identifier};
     use crate::rdma::verbs::Rdma;
     use crate::uring::{QueueRuntime, RingConfig, ops};
@@ -326,6 +326,38 @@ mod tests {
         Ok(Some(format!("{ip}:{port}").parse().expect("addr")))
     }
 
+    /// Bind a listener to `port` ([`rxe_addr`]) and hand every connection it
+    /// accepts to `each`. Returns its address and a runtime for the host's
+    /// side; `None` is a skip.
+    fn listen(
+        port: u16,
+        mut each: impl FnMut(&RdmaListener<FirstByte>, RdmaRaw<()>) + Send + 'static,
+    ) -> io::Result<Option<(SocketAddr, QueueRuntime)>> {
+        let Some(addr) = rxe_addr(port)? else {
+            return Ok(None);
+        };
+        // On a thread of its own, as in a target, so that a listener that
+        // blocks does not block the test. It is never joined.
+        let (ready_tx, ready_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+            rt.block_on(async move {
+                let mut listener = RdmaListener::<FirstByte>::bind(addr).await.unwrap();
+                let _ = ready_tx.send(());
+                loop {
+                    let raw = listener.accept().await.unwrap();
+                    each(&listener, raw);
+                }
+            });
+        });
+        let rt = QueueRuntime::new(RingConfig::default())?;
+        // `bind` itself retries for 30 s while the rxe GID is missing.
+        ready_rx
+            .recv_timeout(Duration::from_secs(40))
+            .expect("the listener is bound");
+        Ok(Some((addr, rt)))
+    }
+
     /// Whether `stop` fires within 5 s. Polled: a wake from the listener's
     /// thread does not interrupt this thread's parked reactor.
     async fn stopped(stop: &Notify) -> io::Result<bool> {
@@ -364,39 +396,22 @@ mod tests {
     /// Skips as [`rxe_addr`] says.
     #[test]
     fn rxe_listener_accepts_after_a_close_by_the_target() -> io::Result<()> {
-        let Some(addr) = rxe_addr(18519)? else {
-            return Ok(());
-        };
-        // On a thread of its own, as in a target, so that a listener that
-        // blocks does not block the test. It is never joined.
-        let (ready_tx, ready_rx) = mpsc::channel();
         let (closed_tx, closed_rx) = mpsc::channel();
         let (up_tx, up_rx) = mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-            rt.block_on(async move {
-                let mut listener = RdmaListener::<FirstByte>::bind(addr).await.unwrap();
-                let _ = ready_tx.send(());
-                loop {
-                    let raw = listener.accept().await.unwrap();
-                    let qp = queue_pair().unwrap();
-                    raw.id.accept(qp.qp_number(), &[], 1, 1).unwrap();
-                    // Once its host has the connection, the target closes
-                    // it: this was the connection's only cm_id.
-                    up_rx
-                        .recv_timeout(Duration::from_secs(5))
-                        .expect("the host has established");
-                    drop(raw);
-                    let _ = closed_tx.send(());
-                }
-            });
-        });
-
-        let rt = QueueRuntime::new(RingConfig::default())?;
-        // `bind` itself retries for 30 s while the rxe GID is missing.
-        ready_rx
-            .recv_timeout(Duration::from_secs(40))
-            .expect("the listener is bound");
+        let target = listen(18519, move |_, raw| {
+            let qp = queue_pair().unwrap();
+            raw.id.accept(qp.qp_number(), &[], 1, 1).unwrap();
+            // Once its host has the connection, the target closes it: this
+            // was the connection's only cm_id.
+            up_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the host has established");
+            drop(raw);
+            let _ = closed_tx.send(());
+        })?;
+        let Some((addr, rt)) = target else {
+            return Ok(());
+        };
         rt.block_on(async move {
             for round in 0..3 {
                 let rejected = connect(addr, REJECT, Answer::Establish, round).await?;
@@ -440,29 +455,16 @@ mod tests {
     /// Skips as [`rxe_addr`] says.
     #[test]
     fn rxe_listener_rejects_a_request_the_target_dropped() -> io::Result<()> {
-        let Some(addr) = rxe_addr(18520)? else {
+        let (slots_tx, slots_rx) = mpsc::channel();
+        let target = listen(18520, move |listener, raw| {
+            // As the harness does over its connection limit, or when the
+            // handshake fails.
+            drop(raw);
+            let _ = slots_tx.send(listener.conns.len());
+        })?;
+        let Some((addr, rt)) = target else {
             return Ok(());
         };
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (slots_tx, slots_rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-            rt.block_on(async move {
-                let mut listener = RdmaListener::<FirstByte>::bind(addr).await.unwrap();
-                let _ = ready_tx.send(());
-                loop {
-                    // As the harness does over its connection limit, or
-                    // when the handshake fails.
-                    drop(listener.accept().await.unwrap());
-                    let _ = slots_tx.send(listener.conns.len());
-                }
-            });
-        });
-
-        let rt = QueueRuntime::new(RingConfig::default())?;
-        ready_rx
-            .recv_timeout(Duration::from_secs(40))
-            .expect("the listener is bound");
         rt.block_on(async move {
             for round in 0..3 {
                 let host = connect(addr, ADMIT, Answer::Establish, round).await?;
@@ -483,33 +485,19 @@ mod tests {
     /// Skips as [`rxe_addr`] says.
     #[test]
     fn rxe_listener_stops_a_connection_its_host_rejected() -> io::Result<()> {
-        let Some(addr) = rxe_addr(18521)? else {
+        let (conn_tx, conn_rx) = mpsc::channel::<(usize, Arc<Notify>)>();
+        // The queues: each keeps its connection until it is stopped, which
+        // this test never does.
+        let mut queues = Vec::new();
+        let target = listen(18521, move |listener, raw| {
+            let qp = queue_pair().unwrap();
+            raw.id.accept(qp.qp_number(), &[], 1, 1).unwrap();
+            let _ = conn_tx.send((listener.conns.len(), Arc::clone(&raw.stop)));
+            queues.push((raw, qp));
+        })?;
+        let Some((addr, rt)) = target else {
             return Ok(());
         };
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (conn_tx, conn_rx) = mpsc::channel::<(usize, Arc<Notify>)>();
-        std::thread::spawn(move || {
-            let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-            rt.block_on(async move {
-                let mut listener = RdmaListener::<FirstByte>::bind(addr).await.unwrap();
-                let _ = ready_tx.send(());
-                // The queues: each keeps its connection until it is stopped,
-                // which this test never does.
-                let mut queues = Vec::new();
-                loop {
-                    let raw = listener.accept().await.unwrap();
-                    let qp = queue_pair().unwrap();
-                    raw.id.accept(qp.qp_number(), &[], 1, 1).unwrap();
-                    let _ = conn_tx.send((listener.conns.len(), Arc::clone(&raw.stop)));
-                    queues.push((raw, qp));
-                }
-            });
-        });
-
-        let rt = QueueRuntime::new(RingConfig::default())?;
-        ready_rx
-            .recv_timeout(Duration::from_secs(40))
-            .expect("the listener is bound");
         rt.block_on(async move {
             for round in 0..3 {
                 let host = connect(addr, ADMIT, Answer::Reject, round).await?;
