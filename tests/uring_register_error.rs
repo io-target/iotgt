@@ -140,6 +140,12 @@ fn full_buffer_table_is_table_full() {
     );
     let err = BufRing::for_connection(8192).expect_err("no slot left");
     assert_eq!(inner(&err), Some(RegisterError::TableFull), "{err}");
+
+    // It needs two slots: with one left, it gives that one back.
+    reactor.unregister_buffer(slots.1.pop().expect("the table was filled"));
+    let err = BufRing::for_connection(8192).expect_err("one slot left");
+    assert_eq!(inner(&err), Some(RegisterError::TableFull), "{err}");
+    assert_eq!(reactor.fixed_buffers_free(), 1, "a refusal took a slot");
 }
 
 /// The fixed-buffer table is a free-list of indices: distinct on the way out,
