@@ -91,15 +91,6 @@ pub fn remove_park_probe(id: u64) {
     }
 }
 
-/// Whether the current thread's reactor has a fixed-buffer table; `false` if
-/// there is no live reactor. Why a registration failed is in its
-/// [`RegisterError`]. See [`Reactor::fixed_buffers_supported`].
-pub fn fixed_buffers_supported() -> bool {
-    reactor::Reactor::current()
-        .map(|r| r.fixed_buffers_supported())
-        .unwrap_or(false)
-}
-
 /// Fixed-file table index for `file` on the current thread's reactor, lazily
 /// registering it on first use — `Ok(idx)` means disk ops may address `file`
 /// via [`ops::BackendFd::Fixed`], an error means use [`ops::BackendFd::Raw`].
@@ -112,14 +103,6 @@ pub(crate) fn fixed_file_index(file: &BackendFile) -> Result<u16, RegisterError>
     reactor::Reactor::current()
         .map_err(|_| RegisterError::NoReactor)?
         .fixed_file_index(file)
-}
-
-/// Whether the current thread's reactor has a fixed-file table; `false` if
-/// there is no live reactor. See [`Reactor::fixed_files_supported`].
-pub fn fixed_files_supported() -> bool {
-    reactor::Reactor::current()
-        .map(|r| r.fixed_files_supported())
-        .unwrap_or(false)
 }
 
 #[cfg(all(test, feature = "harness"))]

@@ -211,14 +211,14 @@ fn fixed_file_writev_readv_roundtrip() {
         let target = match reactor.fixed_file_index(&file) {
             Ok(idx) => {
                 assert!(
-                    iotgt::uring::fixed_files_supported(),
+                    reactor.fixed_file_table().is_ok(),
                     "got a fixed-file index but support reported false"
                 );
                 ops::BackendFd::Fixed(idx)
             }
             Err(e) => {
                 assert!(
-                    !iotgt::uring::fixed_files_supported(),
+                    reactor.fixed_file_table().is_err(),
                     "no index handed out despite fixed-file support: {e}"
                 );
                 eprintln!("{e}; falling back to Raw");
@@ -376,7 +376,7 @@ fn queued_op_misses_the_next_file_in_its_slot() {
     use std::io::Read;
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    if !iotgt::uring::fixed_files_supported() {
+    if rt.reactor().fixed_file_table().is_err() {
         eprintln!("kernel lacks the fixed-file table; skipping");
         return;
     }
@@ -421,7 +421,7 @@ fn queued_op_misses_the_next_file_in_its_slot() {
 #[test]
 fn full_file_table_recovers() {
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    if !iotgt::uring::fixed_files_supported() {
+    if rt.reactor().fixed_file_table().is_err() {
         eprintln!("kernel lacks the fixed-file table; skipping");
         return;
     }

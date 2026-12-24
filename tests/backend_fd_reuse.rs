@@ -112,7 +112,7 @@ fn reused_fd_number_reaches_the_new_file() {
 fn dropped_backends_release_their_slots() {
     let _serial = serial();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    if !iotgt::uring::fixed_files_supported() {
+    if rt.reactor().fixed_file_table().is_err() {
         eprintln!("kernel lacks the fixed-file table; skipping");
         return;
     }

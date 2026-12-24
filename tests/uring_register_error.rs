@@ -22,7 +22,7 @@ fn runtime() -> QueueRuntime {
 /// Whether the kernel has fixed buffers, logging the skip if not. Panics if
 /// the table is missing for any other reason.
 fn fixed_buffers(reactor: &Reactor) -> bool {
-    let supported = reactor.fixed_buffers_supported();
+    let supported = reactor.fixed_buffer_table().is_ok();
     if !supported {
         assert_eq!(register(reactor, &[]), Err(RegisterError::Unsupported));
         eprintln!("kernel lacks fixed buffers; skipping");
@@ -150,7 +150,7 @@ fn fixed_buffer_table_accounting() {
     let _lock = rlimits();
     let rt = runtime();
     let reactor = rt.reactor().clone();
-    if !reactor.fixed_buffers_supported() {
+    if reactor.fixed_buffer_table().is_err() {
         eprintln!("kernel lacks fixed buffers; skipping");
         return;
     }
@@ -253,7 +253,7 @@ fn refused_file_table_keeps_its_errno() {
     // One below the table's size, which the kernel checks against the limit.
     let _limit = LowLimit::new(libc::RLIMIT_NOFILE, 63);
     let rt = runtime();
-    assert!(!rt.reactor().fixed_files_supported());
+    assert!(rt.reactor().fixed_file_table().is_err());
     assert_eq!(
         rt.reactor().fixed_file_index(&null),
         Err(RegisterError::Refused(libc::EMFILE))
