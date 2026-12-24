@@ -80,7 +80,9 @@ fn send_items(
                         gather.arena_tail()[..HDR].copy_from_slice(&tag.to_le_bytes());
                         gather.push_arena(HDR);
                         // SAFETY: `payloads` outlives `run`, which returns
-                        // only after every notification.
+                        // only after every notification. If the batch has a
+                        // buffer index, nothing is registered there: the
+                        // kernel refuses that send before it reads.
                         unsafe { gather.push_raw(payload.as_ptr(), payload.len()) };
                         gather.note_payload(payload.len());
                         Staged::AtNotif(tag)
@@ -173,4 +175,45 @@ fn one_batch_part_zero_copy_part_copy() {
         "no zero-copy send got through: is the hard RLIMIT_MEMLOCK below 2816 KiB, \
          or does another process of this user pin memory?"
     );
+}
+
+/// The kernel refuses the vectored fixed-buffer send: the sender repeats the
+/// batch as plain `SENDMSG_ZC`, and does not try the fixed send again.
+#[test]
+fn refused_fixed_buffer_send_goes_on_as_plain_zero_copy() {
+    let _lock = rlimits();
+    let rt = runtime();
+    // One header per batch, so each item is a batch of its own.
+    let mut arena = [0u8; 2 * HDR];
+    // No buffer is registered at this index.
+    let pool_arena = Some((arena.as_mut_ptr(), u16::MAX));
+    // SAFETY: `arena` holds both batches' headers and outlives the sender,
+    // which `send_items` drops.
+    let sender = unsafe { StreamSender::new(1, HDR, 2, pool_arena, 0) };
+    let fds = tcp_pair(None);
+    // Whether a refused send reports "copied" too: not before Linux 6.17, which
+    // refuses the unknown IORING_SEND_VECTORIZED before it looks at the buffer.
+    let refused_copied = rt.block_on(async {
+        let iov = libc::iovec {
+            iov_base: std::ptr::null_mut(),
+            iov_len: 1,
+        };
+        // SAFETY: `iov` outlives the notification, and the kernel refuses the
+        // send before it reads any data.
+        let mut op =
+            unsafe { ops::send_zc_vec_fixed_raw(&fds.0, &raw const iov, 1, u16::MAX) }.unwrap();
+        op.sent().await.unwrap_err();
+        op.into_notif().await
+    });
+    let before = rt.reactor().stats().send_sqes;
+
+    // Small enough that no send comes back short.
+    let stats = send_items(&rt, fds, sender, 3, 4096);
+
+    assert_eq!(stats.zc_batches, 3, "{stats:?}");
+    assert_eq!(stats.zc_fallbacks, 0, "{stats:?}");
+    // Three zero-copy sends, and maybe the refused one: nothing went by copy.
+    assert_eq!(stats.zc_copied, 3 + u64::from(refused_copied), "{stats:?}");
+    // One send for each batch, and the refused one.
+    assert_eq!(rt.reactor().stats().send_sqes - before, 3 + 1);
 }
