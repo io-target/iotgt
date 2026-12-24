@@ -155,6 +155,48 @@ type ParkProbe = Box<dyn Fn() -> bool>;
 /// lets it sleep (the probe must have armed a wake source by then).
 type SpinWhile = Box<dyn Fn() -> bool>;
 
+/// The slots of one of the ring's sparse fixed tables.
+struct SlotTable {
+    /// Whether the ring has the table, else why not.
+    table: Result<(), RegisterError>,
+    /// Free indices; empty without a table.
+    free: RefCell<Vec<u16>>,
+}
+
+impl SlotTable {
+    /// `setup` is the kernel's answer to reserving a table of `slots`.
+    fn new(setup: io::Result<()>, slots: u16) -> SlotTable {
+        let table = setup.map_err(|e| RegisterError::no_table(&e));
+        let slots = if table.is_ok() { slots } else { 0 };
+        SlotTable {
+            table,
+            // Popped from the back, so indices hand out 0, 1, 2, …
+            free: RefCell::new((0..slots).rev().collect()),
+        }
+    }
+
+    /// Take a free slot and fill it with `register`; if the kernel refuses,
+    /// the slot stays free.
+    fn claim(&self, register: impl FnOnce(u16) -> io::Result<()>) -> Result<u16, RegisterError> {
+        self.table?;
+        let idx = self
+            .free
+            .borrow_mut()
+            .pop()
+            .ok_or(RegisterError::TableFull)?;
+        if let Err(e) = register(idx) {
+            self.release(idx);
+            return Err(RegisterError::refused(&e));
+        }
+        Ok(idx)
+    }
+
+    /// Return a cleared slot to the free list.
+    fn release(&self, idx: u16) {
+        self.free.borrow_mut().push(idx);
+    }
+}
+
 /// Thread-local io_uring reactor.
 ///
 /// Created via [`crate::uring::QueueRuntime`]; ops reach it through the
@@ -174,19 +216,13 @@ pub struct Reactor {
     /// wakeup (an event on an fd with a registered ring op) first.
     park_probes: RefCell<Vec<(u64, ParkProbe, Option<SpinWhile>)>>,
     next_probe_id: Cell<u64>,
-    /// Free indices into the ring's fixed-buffer table. Empty when there is
-    /// no table (`buf_table` is the reason) or every slot is claimed; either
-    /// way [`Self::register_buffer`] fails. A non-empty pop therefore
-    /// *implies* the fixed ops are usable.
-    free_bufs: RefCell<Vec<u16>>,
-    /// Whether the ring has a fixed-buffer table, else why not: the kernel
-    /// lacks `READV_FIXED`/`WRITEV_FIXED` or sparse tables, or refused it.
-    buf_table: Result<(), RegisterError>,
-    /// Free indices into the ring's fixed-file table, like `free_bufs`; with
-    /// none, disk ops stay on the plain (non-registered) fd.
-    free_files: RefCell<Vec<u16>>,
-    /// Whether the ring has a fixed-file table, else why not.
-    file_table: Result<(), RegisterError>,
+    /// The fixed-buffer table. Missing also if the kernel lacks
+    /// `READV_FIXED`/`WRITEV_FIXED`, so a claimed slot *implies* the fixed
+    /// ops are usable.
+    bufs: SlotTable,
+    /// The fixed-file table; without a slot in it, disk ops stay on the
+    /// plain (non-registered) fd.
+    files: SlotTable,
     /// Per-file memo of fixed-file registration results: each open backend
     /// file is registered at most once per reactor, and a cached error
     /// suppresses retries (`TableFull` only until a slot is released). A
@@ -224,51 +260,33 @@ impl Reactor {
             // Enable fixed-buffer (`READV_FIXED`/`WRITEV_FIXED`) registration
             // when the kernel supports those ops AND a sparse buffer table.
             // The whole table is reserved once here; each connection pool
-            // claims one slot for its arena. On any gap, leave the table
-            // empty; the kept error is why every registration then fails.
+            // claims one slot for its arena. On any gap there is no table;
+            // the kept error is why every registration then fails.
             let mut probe = Probe::new();
-            let buf_table = ring
-                .submitter()
-                .register_probe(&mut probe)
-                .and_then(|()| {
-                    if probe.is_supported(opcode::ReadvFixed::CODE)
-                        && probe.is_supported(opcode::WritevFixed::CODE)
-                    {
-                        ring.submitter()
-                            .register_buffers_sparse(u32::from(MAX_REG_BUFS))
-                    } else {
-                        Err(io::Error::from_raw_os_error(libc::EINVAL))
-                    }
-                })
-                .map_err(|e| RegisterError::no_table(&e));
-            // Pop from the back so indices hand out 0, 1, 2, …
-            let free_bufs = if buf_table.is_ok() {
-                (0..MAX_REG_BUFS).rev().collect()
-            } else {
-                Vec::new()
-            };
+            let buf_setup = ring.submitter().register_probe(&mut probe).and_then(|()| {
+                if probe.is_supported(opcode::ReadvFixed::CODE)
+                    && probe.is_supported(opcode::WritevFixed::CODE)
+                {
+                    ring.submitter()
+                        .register_buffers_sparse(u32::from(MAX_REG_BUFS))
+                } else {
+                    Err(io::Error::from_raw_os_error(libc::EINVAL))
+                }
+            });
             // Reserve a sparse fixed-file table too (separate from the buffer
-            // table). Backend fds register lazily into it; on any gap, leave it
-            // empty so disk ops stay on plain (non-registered) fds.
-            let file_table = ring
+            // table). Backend fds register lazily into it; without it disk ops
+            // stay on plain (non-registered) fds.
+            let file_setup = ring
                 .submitter()
-                .register_files_sparse(u32::from(MAX_REG_FILES))
-                .map_err(|e| RegisterError::no_table(&e));
-            let free_files = if file_table.is_ok() {
-                (0..MAX_REG_FILES).rev().collect()
-            } else {
-                Vec::new()
-            };
+                .register_files_sparse(u32::from(MAX_REG_FILES));
             let reactor = Rc::new(Reactor {
                 ring: RefCell::new(ring),
                 slab: RefCell::new(Slab::with_capacity(config.cq_entries as usize)),
                 stats: StatCells::default(),
                 park_probes: RefCell::new(Vec::new()),
                 next_probe_id: Cell::new(0),
-                free_bufs: RefCell::new(free_bufs),
-                buf_table,
-                free_files: RefCell::new(free_files),
-                file_table,
+                bufs: SlotTable::new(buf_setup, MAX_REG_BUFS),
+                files: SlotTable::new(file_setup, MAX_REG_FILES),
                 file_index_cache: RefCell::new(Vec::new()),
                 closed_files_seen: Cell::new(closed_files()),
             });
@@ -659,12 +677,6 @@ impl Reactor {
     /// index, the range must also be writable, and no Rust reference may
     /// cover the bytes the kernel writes while that op is in flight.
     pub unsafe fn register_buffer(&self, ptr: *const u8, len: usize) -> Result<u16, RegisterError> {
-        self.buf_table?;
-        let idx = self
-            .free_bufs
-            .borrow_mut()
-            .pop()
-            .ok_or(RegisterError::TableFull)?;
         let iov = libc::iovec {
             iov_base: ptr.cast_mut().cast(),
             iov_len: len,
@@ -672,36 +684,31 @@ impl Reactor {
         // SAFETY: the caller guarantees `ptr..ptr+len` stays valid and
         // unmoved until the slot is cleared in `unregister_buffer`, after
         // the reactor has drained in-flight ops that may reference it.
-        let r = unsafe {
+        self.bufs.claim(|idx| unsafe {
             self.ring
                 .borrow_mut()
                 .submitter()
                 .register_buffers_update(u32::from(idx), &[iov], None)
-        };
-        if let Err(e) = r {
-            self.free_bufs.borrow_mut().push(idx);
-            return Err(RegisterError::refused(&e));
-        }
-        Ok(idx)
+        })
     }
 
     /// Why this ring has no fixed-buffer table, if it has none. It never gets
     /// one later, so every [`register_buffer`](Self::register_buffer) then
     /// fails with this error.
     pub fn fixed_buffer_table(&self) -> Result<(), RegisterError> {
-        self.buf_table
+        self.bufs.table
     }
 
     /// Whether this ring has a fixed-buffer table at all. When false, every
     /// [`register_buffer`](Self::register_buffer) fails, with the reason.
     /// True does not mean the next one succeeds.
     pub fn fixed_buffers_supported(&self) -> bool {
-        self.buf_table.is_ok()
+        self.bufs.table.is_ok()
     }
 
     /// Number of unclaimed slots in the fixed-buffer table.
     pub fn fixed_buffers_free(&self) -> usize {
-        self.free_bufs.borrow().len()
+        self.bufs.free.borrow().len()
     }
 
     /// Release a fixed-buffer slot taken by [`register_buffer`](Self::register_buffer),
@@ -710,9 +717,9 @@ impl Reactor {
     /// already free is ignored (and trips a debug assertion), so a stray
     /// call cannot corrupt the free list.
     pub fn unregister_buffer(&self, idx: u16) {
-        let stray = self.buf_table.is_err()
+        let stray = self.bufs.table.is_err()
             || idx >= MAX_REG_BUFS
-            || self.free_bufs.borrow().contains(&idx);
+            || self.bufs.free.borrow().contains(&idx);
         debug_assert!(!stray, "unregister_buffer({idx}): not a registered index");
         if stray {
             return;
@@ -729,28 +736,19 @@ impl Reactor {
                 None,
             )
         };
-        self.free_bufs.borrow_mut().push(idx);
+        self.bufs.release(idx);
     }
 
     /// Claim a fixed-file slot for `fd` and return its table index. Mirrors
     /// [`register_buffer`](Self::register_buffer), errors included.
     fn register_file(&self, fd: RawFd) -> Result<u16, RegisterError> {
-        self.file_table?;
-        let idx = self
-            .free_files
-            .borrow_mut()
-            .pop()
-            .ok_or(RegisterError::TableFull)?;
-        let r = self
-            .ring
-            .borrow_mut()
-            .submitter()
-            .register_files_update(u32::from(idx), &[fd]);
-        if let Err(e) = r {
-            self.free_files.borrow_mut().push(idx);
-            return Err(RegisterError::refused(&e));
-        }
-        Ok(idx)
+        self.files.claim(|idx| {
+            self.ring
+                .borrow_mut()
+                .submitter()
+                .register_files_update(u32::from(idx), &[fd])
+                .map(drop)
+        })
     }
 
     /// Fixed-file index for `file`, lazily registering it on first use and
@@ -828,13 +826,13 @@ impl Reactor {
             .borrow_mut()
             .submitter()
             .register_files_update(u32::from(idx), &[-1]);
-        self.free_files.borrow_mut().push(idx);
+        self.files.release(idx);
     }
 
     /// Whether this ring has a fixed-file table at all. When false, every
     /// [`fixed_file_index`](Self::fixed_file_index) fails, with the reason.
     pub fn fixed_files_supported(&self) -> bool {
-        self.file_table.is_ok()
+        self.files.table.is_ok()
     }
 
     /// Register a provided-buffer ring (`bgid`) for incremental multishot
