@@ -40,6 +40,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 
 use io_uring::types::BufRingEntry;
 
+use crate::uring::fixed::FixedBuffer;
 use crate::uring::reactor::Reactor;
 
 const PAGE: usize = 4096;
@@ -102,6 +103,12 @@ pub struct BufRing {
     bgid_owned: bool,
     /// Entry array (`NBUFS × size_of::<BufRingEntry>()`), page-aligned.
     ring: AlignedMem,
+    /// io_uring fixed buffer over each sub-buffer's data region, so the
+    /// backend can `WRITE_FIXED` received write payloads straight from ring
+    /// memory. `None` when that registration failed, for any reason (the
+    /// backend then falls back to plain writev from the ring pointer).
+    /// Declared before `data`: the slots are released before it frees.
+    fixed: [Option<FixedBuffer>; 2],
     /// Buffer data arena (`NBUFS × buf_size`), page-aligned.
     data: AlignedMem,
     buf_size: u32,
@@ -126,11 +133,6 @@ pub struct BufRing {
     /// park on ENOBUFS — a single slot suffices. Lives only on the
     /// back-pressure (park/unpark) edge, never the steady-state IO path.
     provide_waker: RefCell<Option<std::task::Waker>>,
-    /// io_uring fixed-buffer index for each sub-buffer's data region, so the
-    /// backend can `WRITE_FIXED` received write payloads straight from ring
-    /// memory. `None` when that registration failed, for any reason (the
-    /// backend then falls back to plain writev from the ring pointer).
-    buf_index: [Option<u16>; 2],
     #[cfg(any(test, feature = "test-helpers"))]
     provided_count: [Cell<u32>; 2],
 }
@@ -177,7 +179,7 @@ impl BufRing {
     /// Shared constructor. `owned` records whether `bgid` must be freed to the
     /// thread-local pool on drop. When `require_fixed`, a failed sub-buffer
     /// fixed-buffer registration aborts construction (unwinding any earlier
-    /// registration); otherwise it is tolerated and the slot's `buf_index` is
+    /// registration); otherwise it is tolerated and the slot in `fixed` is
     /// left `None`.
     fn build(
         bgid: u16,
@@ -194,44 +196,33 @@ impl BufRing {
         // Register each sub-buffer's data region as a fixed buffer so the
         // backend can WRITE_FIXED received write payloads straight from ring
         // memory (no per-write mapping). On failure, `require_fixed` callers
-        // unwind every slot registered so far and abort; the BufRing struct is
-        // not built, so its Drop never runs — we must unregister by hand here.
-        let mut buf_index: [Option<u16>; 2] = [None, None];
-        for (i, slot) in buf_index.iter_mut().enumerate() {
+        // abort, which drops, and so releases, every slot registered so far.
+        let mut fixed: [Option<FixedBuffer>; 2] = [None, None];
+        for (i, slot) in fixed.iter_mut().enumerate() {
             // SAFETY: `data` covers entries × buf_size; sub-buffer i is within it.
             let ptr = unsafe { data.ptr.add(i * buf_size) };
-            // SAFETY: `data` is owned by the BufRing built below, whose Drop
-            // unregisters these indexes before freeing it; the early returns
-            // here unregister them before `data` drops, with no op issued
-            // yet. That ops naming an index have drained by then is the
-            // owning connection's teardown contract (see Drop).
-            match unsafe { reactor.register_buffer(ptr, buf_size) } {
-                Ok(idx) => *slot = Some(idx),
-                Err(e) if require_fixed => {
-                    for idx in buf_index.into_iter().flatten() {
-                        reactor.unregister_buffer(idx);
-                    }
-                    return Err(e.into());
-                }
+            // SAFETY: `fixed` drops before `data`, both in the BufRing built
+            // below (field order) and at the early returns here (declared
+            // later), where no op is issued yet. That ops naming an index
+            // have drained by then is the owning connection's teardown
+            // contract.
+            match unsafe { FixedBuffer::register(&reactor, ptr, buf_size) } {
+                Ok(buf) => *slot = Some(buf),
+                Err(e) if require_fixed => return Err(e.into()),
                 Err(_) => {}
             }
         }
 
         // SAFETY: `ring` stays alive until this BufRing drops, which
-        // unregisters the bgid first (see Drop). On failure, unwind the
-        // fixed buffers registered above before returning (Drop won't run).
-        if let Err(e) = unsafe { reactor.register_buf_ring(ring.ptr as u64, NBUFS, bgid) } {
-            for idx in buf_index.into_iter().flatten() {
-                reactor.unregister_buffer(idx);
-            }
-            return Err(e);
-        }
+        // unregisters the bgid first (see Drop).
+        unsafe { reactor.register_buf_ring(ring.ptr as u64, NBUFS, bgid) }?;
 
         let br = Rc::new(BufRing {
             reactor,
             bgid,
             bgid_owned: owned,
             ring,
+            fixed,
             data,
             #[allow(clippy::cast_possible_truncation)] // buf_size is page-aligned; max practical value fits u32
             buf_size: buf_size as u32,
@@ -241,7 +232,6 @@ impl BufRing {
             recv_off: [Cell::new(0), Cell::new(0)],
             provide_gen: Cell::new(0),
             provide_waker: RefCell::new(None),
-            buf_index,
             #[cfg(any(test, feature = "test-helpers"))]
             provided_count: [Cell::new(0), Cell::new(0)],
         });
@@ -277,7 +267,9 @@ impl BufRing {
     /// registered. `Some` ⇒ the backend can `WRITE_FIXED` received data from
     /// this sub-buffer; `None` ⇒ fall back to plain writev from `buf(bid)`.
     pub fn buf_index(&self, bid: u16) -> Option<u16> {
-        self.buf_index[(bid & BUF_MASK) as usize]
+        self.fixed[(bid & BUF_MASK) as usize]
+            .as_ref()
+            .map(FixedBuffer::index)
     }
 
     /// Start of buffer `bid`'s data.
@@ -459,10 +451,6 @@ impl Drop for BufRing {
         // owns this ring and outlives all its recv ops, so by here nothing is
         // drawing from it.
         let _ = self.reactor.unregister_buf_ring(self.bgid);
-        // Release the sub-buffer fixed-buffer slots before `data` frees.
-        for idx in self.buf_index.into_iter().flatten() {
-            self.reactor.unregister_buffer(idx);
-        }
         // Return an allocator-issued group id to the thread-local pool.
         if self.bgid_owned {
             free_bgid(self.bgid);
