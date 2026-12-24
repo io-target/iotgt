@@ -32,6 +32,25 @@ impl std::fmt::Debug for FixedBuffer {
 }
 
 impl FixedBuffer {
+    /// Pin `ptr..ptr+len` as one fixed buffer on `reactor`.
+    ///
+    /// # Safety
+    ///
+    /// As [`register_fixed_buffer`].
+    pub(in crate::uring) unsafe fn register(
+        reactor: &Rc<Reactor>,
+        ptr: *const u8,
+        len: usize,
+    ) -> Result<FixedBuffer, RegisterError> {
+        // SAFETY: the caller's contract is `register_buffer`'s: the range
+        // outlives the guard, whose drop is the unregister.
+        let idx = unsafe { reactor.register_buffer(ptr, len) }?;
+        Ok(FixedBuffer {
+            reactor: Rc::clone(reactor),
+            idx,
+        })
+    }
+
     /// The fixed-buffer table index, for `READV_FIXED`/`WRITEV_FIXED`.
     pub fn index(&self) -> u16 {
         self.idx
@@ -71,10 +90,8 @@ pub(crate) unsafe fn register_fixed_buffer(
     len: usize,
 ) -> Result<FixedBuffer, RegisterError> {
     let reactor = Reactor::current().map_err(|_| RegisterError::NoReactor)?;
-    // SAFETY: the caller's contract is `register_buffer`'s: the range
-    // outlives the guard, whose drop is the unregister.
-    let idx = unsafe { reactor.register_buffer(ptr, len) }?;
-    Ok(FixedBuffer { reactor, idx })
+    // SAFETY: the caller's contract is the same.
+    unsafe { FixedBuffer::register(&reactor, ptr, len) }
 }
 
 /// Free slots left in the current thread's fixed-buffer table; 0 with no
