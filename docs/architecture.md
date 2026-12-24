@@ -693,7 +693,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Unit | per module (`cargo test`) |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
-| Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/backend_file_backend.rs`, `tests/backend_fd_reuse.rs` |
+| Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/stream_sender_fallback.rs`, `tests/backend_file_backend.rs`, `tests/backend_fd_reuse.rs` |
 | Frontend | `tests/blk_frontend.rs`: the `blk` protocol end to end, with no NVMe code |
 | RDMA | `rxe_` loopback tests: need an rxe device, and `IOTGT_RXE_IP` (its netdev's IP) for the CM ones; otherwise they skip. CI sets both up when the runner has `rdma_rxe`. `iotgt-nvme`'s [`testing/run_rdma_loopback.sh`](https://github.com/io-target/iotgt-nvme/blob/main/testing/run_rdma_loopback.sh) runs them in a VM when `IOTGT_RDMA_TEST_BIN` names this library's test binary |
 
