@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Check the TLA+ models beside the code (src/*/*.model) with TLC.
-# Needs java, and curl for the first run.
+# Needs java and cargo, and curl for the first run.
 #
 # Every <X>.cfg of a model must pass on its <Module>Spec.tla. Every
 # broken/<Property>.cfg must fail on its <Module>Broken.tla, with that property:
 # one that no wrong model violates may check nothing. An <X>.cfg must check that
 # property too.
+#
+# The traces that tests/slotq_trace.rs records from the real slot engine must be
+# behaviours of its model, and the wrong trace it writes must not be one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,10 +26,12 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# tlc <spec.tla> <cfg>: TLC's exit code, its output in $tmp/out.
+# tlc <spec.tla> <cfg>: TLC's exit code, its output in $tmp/out. $lib is where else
+# to look for modules.
+lib=
 tlc() {
-	(cd "${1%/*}" && java -XX:+UseParallelGC -Djava.io.tmpdir="$tmp" -cp "$jar" tlc2.TLC \
-		-workers 2 -metadir "$tmp/states" -config "${2#"${1%/*}/"}" "${1##*/}") >"$tmp/out" 2>&1
+	(cd "${1%/*}" && java -XX:+UseParallelGC -Djava.io.tmpdir="$tmp" -DTLA-Library="$lib" \
+		-cp "$jar" tlc2.TLC -workers 2 -metadir "$tmp/states" -config "${2#"${1%/*}/"}" "${1##*/}") >"$tmp/out" 2>&1
 }
 
 fail() {
@@ -57,3 +62,16 @@ for cfg in src/*/*.model/broken/*.cfg; do
 		fail "$cfg"
 	echo "ok   $cfg: violated, as it must be"
 done
+
+model=$PWD/src/engine/Slotq.model
+replay=src/engine/Slotq.model/replay
+SLOTQ_TRACES=$tmp cargo test --no-default-features --test slotq_trace >"$tmp/out" 2>&1 ||
+	fail "$replay: cargo test"
+lib=$model:$tmp
+tlc "$replay/SlotqReplay.tla" "$replay/Replay.cfg" || fail "$replay"
+grep -q '^Model checking completed. No error has been found.' "$tmp/out" || fail "$replay"
+echo "ok   $replay: $(grep 'distinct states found' "$tmp/out" | tail -1)"
+lib=$model:$tmp/wrong
+if tlc "$replay/SlotqReplay.tla" "$replay/Replay.cfg"; then fail "$replay: the wrong trace is replayed"; fi
+grep -q '^Error: Deadlock reached.' "$tmp/out" || fail "$replay: the wrong trace"
+echo "ok   $replay: the wrong trace is refused, as it must be"
