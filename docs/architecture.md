@@ -400,7 +400,7 @@ Each queue thread runs a `QueueRuntime`:
 | Topic | As built |
 |-------|----------|
 | Ring flags | `SINGLE_ISSUER`, `DEFER_TASKRUN`, `CQSIZE`. Default SQ 256, CQ 1024 |
-| Operation lifecycle | first poll: claim a slab entry (`user_data` = its key), queue the SQE (no syscall), store the waker. On the CQE: store `(res, flags)` and wake |
+| Operation lifecycle | building the op claims a slab entry (`user_data` = its key) and queues the SQE (a syscall only if the queue is full). A poll stores the waker. On the CQE: store `(res, flags)` and wake |
 | Parking | no `io_uring_enter` while tasks run. When idle: reap, run transport park-probes (RDMA CQ drain), then `submit_and_wait(1)` with a 1 s safety timeout. So: one syscall per idle → busy change, none under full load |
 | Poll mode | a transport can make the park hook spin instead of sleep (`iotgt-nvme`'s RDMA `--poll`) |
 | Fixed tables | 1024 buffer slots and 64 file slots per ring, reserved at ring setup. A connection's data pool must register, or it is refused (§5, Install); a queue thread whose ring gets no buffer table does not start, and `harness::spawn` fails on a kernel without the ops; a backend file that cannot stays on its plain fd. A failure is a `RegisterError`: `NoReactor`, `Unsupported` (kernel before 6.15), `TableFull`, or `Refused(errno)`. `Refused(ENOMEM)` on a buffer is nearly always `RLIMIT_MEMLOCK`; `Refused(EMFILE)` on every file means `RLIMIT_NOFILE` is below 64. Test: `tests/uring_register_error.rs` |
