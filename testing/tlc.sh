@@ -2,7 +2,10 @@
 # Check the TLA+ models beside the code (src/*/*.model) with TLC.
 # Needs java, and curl for the first run.
 #
-# Every <X>.cfg of a model must pass on its <Module>Spec.tla.
+# Every <X>.cfg of a model must pass on its <Module>Spec.tla. Every
+# broken/<Property>.cfg must fail on its <Module>Broken.tla, with that property:
+# one that no wrong model violates may check nothing. An <X>.cfg must check that
+# property too.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -36,4 +39,21 @@ for cfg in src/*/*.model/*.cfg; do
 	tlc "${cfg%/*}"/*Spec.tla "$cfg" || fail "$cfg"
 	grep -q '^Model checking completed. No error has been found.' "$tmp/out" || fail "$cfg"
 	echo "ok   $cfg: $(grep 'distinct states found' "$tmp/out" | tail -1)"
+done
+
+for cfg in src/*/*.model/broken/*.cfg; do
+	prop=$(basename "$cfg" .cfg)
+	# TLC does not name a temporal property, so it must be the only one.
+	[ "$(grep -E '^(INVARIANT|PROPERT)' "$cfg" | cut -d' ' -f2-)" = "$prop" ] || {
+		echo "FAIL $cfg: must check $prop, and nothing else"
+		exit 1
+	}
+	grep -qwE "^(INVARIANT|PROPERT).* $prop" "${cfg%/broken/*}"/*.cfg || {
+		echo "FAIL $cfg: no .cfg of the real model checks $prop"
+		exit 1
+	}
+	if tlc "${cfg%/broken/*}"/*Broken.tla "$cfg"; then fail "$cfg: $prop holds"; fi
+	grep -qE "^Error: ((Invariant|Action property) $prop is|Temporal properties were) violated" "$tmp/out" ||
+		fail "$cfg"
+	echo "ok   $cfg: violated, as it must be"
 done
