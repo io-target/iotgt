@@ -10,9 +10,19 @@ use std::task::Poll;
 use std::time::Duration;
 
 use iotgt::uring::ops::SharedFd;
-use iotgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, Reactor, RingConfig, ops};
 
 const OPS: usize = 1000;
+
+/// Park until the reactor has no entry left, for at most about a second.
+async fn wait_reclaimed(reactor: &Reactor) {
+    for _ in 0..500 {
+        if reactor.pending_ops() == 0 {
+            break;
+        }
+        ops::sleep(Duration::from_millis(2)).unwrap().await.unwrap();
+    }
+}
 
 #[test]
 fn dropped_ops_drain_completely() {
@@ -53,12 +63,7 @@ fn dropped_ops_drain_completely() {
 
         // All entries are orphaned now; cancels + terminal CQEs must
         // reclaim every one of them.
-        for _ in 0..500 {
-            if reactor.pending_ops() == 0 {
-                break;
-            }
-            ops::sleep(Duration::from_millis(2)).unwrap().await.unwrap();
-        }
+        wait_reclaimed(&reactor).await;
         assert_eq!(
             reactor.pending_ops(),
             0,
@@ -146,12 +151,7 @@ fn orphaned_op_keeps_its_fd_open() {
         // The cancel's terminal CQE frees the entry, and its clone of the
         // fd with it. (Another test thread may reuse the number afterwards,
         // so check the file, not the number.)
-        for _ in 0..500 {
-            if reactor.pending_ops() == 0 {
-                break;
-            }
-            ops::sleep(Duration::from_millis(2)).unwrap().await.unwrap();
-        }
+        wait_reclaimed(&reactor).await;
         assert_eq!(reactor.pending_ops(), 0, "orphaned op never completed");
         assert_ne!(file_id(raw), Some(socket), "the fd outlived its last op");
     });
