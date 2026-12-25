@@ -34,6 +34,7 @@ cargo test --no-default-features --features control,harness   # no rdma-core nee
 cargo clippy --all-targets
 cargo fmt
 cargo doc --no-default-features --features control,harness --no-deps
+testing/tlc.sh                               # TLA+ models (src/*/*.model); needs java
 cargo publish --dry-run                      # never without --dry-run
 ```
 
@@ -74,6 +75,9 @@ reaches protocol state only through a `Transport`'s associated types
 (`Config`, `Port`, `Event`), the control server only through `CtlOps`,
 and the RDMA listener only through `CmAdmit`; `tests/blk_frontend.rs`
 runs the whole stack with a non-NVMe protocol.
+
+`src/engine/Slotq.model/` is a TLA+ model of the slot lifecycle in
+`slotq.rs`: change both together.
 
 Threading (`harness`): a control thread on plain Tokio accepts, runs the
 transport's handshake, and routes the connection to a pinned queue

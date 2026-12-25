@@ -6,3 +6,6 @@ project-independent VM runner; the library has no VM tests yet, so nothing
 here calls them. The real suites, and the runner's documentation, live in
 the `testing/` directory of the `iotgt-nvme` repository
 ([`testing/README.md`](https://github.com/io-target/iotgt-nvme/blob/main/testing/README.md)).
+
+`tlc.sh` is not part of the runner: it checks the TLA+ models under `src/`
+([`docs/architecture.md`](../docs/architecture.md) §1.1).

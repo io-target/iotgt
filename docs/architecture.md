@@ -28,6 +28,7 @@ Section numbers are stable. Other documents point at them (for example
   - [Words used in this guide](#words-used-in-this-guide)
   - [The life of one command](#the-life-of-one-command)
 - [1. The core idea: bounded concurrency](#1-the-core-idea-bounded-concurrency)
+  - [1.1 The slot lifecycle model](#11-the-slot-lifecycle-model)
 - [2. Process and thread model](#2-process-and-thread-model)
   - [2.1 Assembly: what the harness `spawn()` wires up](#21-assembly-what-the-harness-spawn-wires-up)
 - [3. Module map, cross-module call flow](#3-module-map-cross-module-call-flow)
@@ -143,6 +144,36 @@ stateDiagram-v2
 
 Result on the steady-state IO path: **no allocation, no atomic
 read-modify-write, no locks**.
+
+### 1.1 The slot lifecycle model
+
+[`src/engine/Slotq.model/`](../src/engine/Slotq.model/Slotq.tla) is a TLA+
+model of this lifecycle. `testing/tlc.sh` lets the model checker TLC try
+every interleaving of the recv path, the slot tasks and the send path. It
+does so for a few slots: 3 with a transport that follows §5, and 2 with
+one that calls any method in any state. Even there only the recv path
+claims tags, and only a slot's own task polls its `await_command`.
+
+| Checked | With which transport |
+|---------|----------------------|
+| a slot changes state only along the arrows above | both |
+| `executing` is the number of slots in Executing | both |
+| a tag is on the freelist exactly when its slot is Free, and only once | both |
+| a call in the wrong state poisons the queue and changes no slot, counter or freelist | misbehaving |
+| the first violation is kept | misbehaving |
+| the queue is never poisoned | legal |
+| a release or a poisoning wakes a parked `await_tag` | both |
+| with a parked `await_tag`, such a release always comes | legal |
+
+The last row assumes that `exec` returns and that the send path releases
+every tag it was given. If the send path dies first, the claim sleeps
+([`roadmap.md`](roadmap.md) §3, item 2).
+
+The model leaves out the data buffers and the pool, the poison hook, the
+send list, teardown, and tags out of range (`slot()` panics on them). It
+does not check that a slot task gets the command submitted to it. It is
+tied to the code only by the Rust lines it quotes: no test replays the
+code against it. All limits are at the top of `Slotq.tla`.
 
 ## 2. Process and thread model
 
@@ -418,7 +449,7 @@ is allocated here, once, on the owning thread (NUMA first-touch).
 | Case | What to do |
 |------|------------|
 | No free tag | this is **backpressure, not an error**. A correct host at full depth may send command N+1 before the send completion frees tag N |
-| Intake may block (stream transports) | park in `await_tag` |
+| Intake may block (stream transports) | park in `await_tag`, but not while holding every tag yourself, not yet submitted: nobody else could free one |
 | Intake must not block (RDMA) | use `claim_tag` and park the command |
 | A command is bad | `respond_receiving`, then push an error reply |
 | The host breaks the protocol | send the protocol's termination message, then close. Never panic, never drop silently |
@@ -691,6 +722,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Layer | What |
 |-------|------|
 | Unit | per module (`cargo test`) |
+| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1). Needs `java`, and `curl` for the first run |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
 | Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/stream_sender_fallback.rs`, `tests/backend_file_backend.rs`, `tests/backend_fd_reuse.rs` |
