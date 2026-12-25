@@ -312,9 +312,14 @@ fn mod_rs_single_super_is_scanned() {
     assert!(hits("use super::super::uring::ops;").is_empty());
 }
 
+/// The one external crate `engine` may name: the library of Verus, for the
+/// contracts and proofs behind the feature `verify`.
+const ENGINE_MAY_USE: &str = "vstd";
+
 #[test]
 fn engine_has_no_external_dependencies() {
-    let deps = dependencies();
+    let mut deps = dependencies();
+    deps.retain(|name| name != ENGINE_MAY_USE);
     let mut bad = Vec::new();
     for (path, n, code) in code_lines(&src().join("engine")) {
         for name in &deps {

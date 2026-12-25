@@ -29,7 +29,7 @@ cargo test                                   # unit + integration tests
 cargo test --test uring_echo                 # one integration test file
 cargo test --test layering                   # the module DAG
 cargo test --test blk_frontend               # the test-only blk frontend end to end
-cargo check --no-default-features            # also: --features control|harness|rdma|test-helpers, --all-features
+cargo check --no-default-features            # also: --features control|harness|rdma|test-helpers|verify, --all-features
 cargo test --no-default-features --features control,harness   # no rdma-core needed
 cargo clippy --all-targets
 cargo fmt
@@ -52,12 +52,14 @@ comments, new `unsafe` blocks need `// SAFETY:` comments.
 `control`, `harness` and `rdma` are default-on features (`rdma` links the
 system rdma-core and needs libclang to build); `test-helpers`
 exposes internal counters and the RDMA loopback scaffolding
-(`iotgt::rdma::verbs`) to tests only. `iotgt-nvme` takes `iotgt` with
-default features off, so its TCP-only build needs no rdma-core.
+(`iotgt::rdma::verbs`) to tests only; `verify` is internal, for the
+Verus proofs, and the only one that brings in `vstd`. `iotgt-nvme` takes
+`iotgt` with default features off, so its TCP-only build needs no
+rdma-core.
 
 | Module | Role | May import |
 |---|---|---|
-| `engine` | queue engine: slots, buffer pool, permits, `Backend`, `QueueCore<C>`, limits | nothing (no `crate::` sibling, no external crate) |
+| `engine` | queue engine: slots, buffer pool, permits, `Backend`, `QueueCore<C>`, limits | nothing (no `crate::` sibling, no external crate but `vstd` under `verify`) |
 | `uring` | per-thread io_uring reactor + op futures, mailbox, Tokio park integration | no sibling module |
 | `cpus` | locality-aware even CPU grouping (`spread_cpus`) | no sibling module |
 | `stream` | `StreamSender` (gather/ZC send) and `StreamReader` (recv byte source) | `engine`, `uring` |
@@ -68,13 +70,14 @@ default features off, so its TCP-only build needs no rdma-core.
 | `harness` | `spawn()`, `Transport` + `Route`, queue-thread pool, `ctl` client (feature `harness`) | `engine`, `uring`, `cpus`, `control` |
 
 `tests/layering.rs` checks the table: a `crate::<sibling>` path it does
-not allow fails, as does an external crate in `engine`. Module internals
-are `pub(in crate::<module>)`; `pub(crate)` is only for an item one
-module provides a sibling. The library names no protocol: the harness
-reaches protocol state only through a `Transport`'s associated types
-(`Config`, `Port`, `Event`), the control server only through `CtlOps`,
-and the RDMA listener only through `CmAdmit`; `tests/blk_frontend.rs`
-runs the whole stack with a non-NVMe protocol.
+not allow fails, as does an external crate other than `vstd` in
+`engine`. Module internals are `pub(in crate::<module>)`; `pub(crate)`
+is only for an item one module provides a sibling. The library names no
+protocol: the harness reaches protocol state only through a
+`Transport`'s associated types (`Config`, `Port`, `Event`), the control
+server only through `CtlOps`, and the RDMA listener only through
+`CmAdmit`; `tests/blk_frontend.rs` runs the whole stack with a non-NVMe
+protocol.
 
 `src/engine/Slotq.model/` is a TLA+ model of the slot lifecycle in
 `slotq.rs`: change both together.
@@ -105,5 +108,6 @@ meet only in the queue's slot engine and send list.
   (`Reactor::current`, `submit_op`, the slab, `Op`/`MultiOp`/`OpEntry`)
   are `pub(in crate::uring)`: no sibling module may reach them.
 - **The module DAG above holds** (`tests/layering.rs`). `engine` stays
-  dependency-free and in particular must not import `uring`; the pieces
-  that need both live in their own modules (`stream`, `queue`).
+  dependency-free (but `vstd`, under `verify`) and in particular must not
+  import `uring`; the pieces that need both live in their own modules
+  (`stream`, `queue`).
