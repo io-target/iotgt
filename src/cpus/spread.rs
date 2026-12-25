@@ -72,11 +72,17 @@ pub fn spread_cpus(ngroups: usize, topo: &CpuTopology) -> Vec<CpuSet> {
 /// the result is deterministic.
 fn apportion(seats: usize, weights: &[usize]) -> Vec<usize> {
     let spare = seats - weights.len();
-    let total: usize = weights.iter().sum();
+    let mut total = 0;
+    for &w in weights {
+        total += w;
+    }
     let mut out: Vec<usize> = weights.iter().map(|w| 1 + spare * w / total).collect();
-    let assigned: usize = out.iter().sum();
+    let mut assigned = 0;
+    for &seat in &out {
+        assigned += seat;
+    }
     let mut order: Vec<usize> = (0..weights.len()).collect();
-    order.sort_by_key(|&i| (std::cmp::Reverse(spare * weights[i] % total), i));
+    order.sort_by_key(|i| (std::cmp::Reverse(spare * weights[*i] % total), *i));
     for &i in order.iter().take(seats - assigned) {
         out[i] += 1;
     }
