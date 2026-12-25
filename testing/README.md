@@ -9,4 +9,4 @@ the `testing/` directory of the `iotgt-nvme` repository
 
 `tlc.sh` is not part of the runner: it checks the TLA+ models under `src/`,
 and replays traces of the real code against them
-([`docs/architecture.md`](../docs/architecture.md) §1.1).
+([`docs/architecture.md`](../docs/architecture.md) §1.1, §5.2).
