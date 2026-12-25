@@ -28,9 +28,10 @@
 //! `queue`, `backend` and `rdma` build on `engine` + `uring`; `control` on
 //! `engine`, `backend` and `cpus`; `harness` on `engine`, `uring`, `cpus`
 //! and `control`. `tests/layering.rs` checks it, and that `engine` stays
-//! free of external crates. Module internals are sealed with
-//! `pub(in crate::<module>)`; `pub(crate)` is kept for the few items one
-//! sibling module provides to another.
+//! free of external crates (but `vstd`, for the internal feature
+//! `verify`). Module internals are sealed with `pub(in crate::<module>)`;
+//! `pub(crate)` is kept for the few items one sibling module provides to
+//! another.
 
 pub mod backend;
 #[cfg(feature = "control")]

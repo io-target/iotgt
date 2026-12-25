@@ -315,7 +315,7 @@ flowchart TB
 | [`queue`](../src/queue) | queue lifetime `Queue<C, W>`: install, one task per slot, teardown | always | engine, uring |
 | [`stream`](../src/stream) | `StreamSender` (gather and zero-copy send), `StreamReader` (buffered receive) | always | engine, uring |
 | [`rdma`](../src/rdma) | RDMA verbs and connection manager (§6) | `rdma` | engine, uring |
-| [`engine`](../src/engine) | `slotq`, `BufPool`, `ConnPermit`, `Backend` trait, limits | always | nothing, not even an external crate |
+| [`engine`](../src/engine) | `slotq`, `BufPool`, `ConnPermit`, `Backend` trait, limits | always | nothing, not even an external crate (but `vstd` under `verify`) |
 | [`uring`](../src/uring) | reactor, operation futures, mailbox, `sendbatch` | always | nothing |
 | [`cpus`](../src/cpus) | even CPU grouping by locality | always | nothing |
 
@@ -328,7 +328,8 @@ Rules that keep it clean:
   closures. `rdma` carries connection private data as opaque bytes.
 - **`tests/layering.rs` checks the table.** A `crate::<sibling>` path
   outside the allowed set fails the test. So does any external crate in
-  `engine`.
+  `engine` but `vstd`, the library of Verus, which only the internal
+  feature `verify` brings in.
 - **Features.** `control`, `harness` and `rdma` are on by default.
   `rdma` links the system rdma-core and needs libclang to build. Use
   `default-features = false` to build without it.

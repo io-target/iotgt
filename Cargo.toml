@@ -22,6 +22,9 @@ exclude = ["testing/", ".github/", "*.model/"]
 no-default-features = true
 features = ["control", "harness"]
 
+[package.metadata.verus]
+verify = true
+
 [features]
 default = ["control", "harness", "rdma"]
 # The control plane: the Unix-socket JSON API and backend selection.
@@ -35,6 +38,8 @@ harness = ["control", "dep:core_affinity", "tokio/macros"]
 rdma = ["dep:sideway", "dep:rdma-mummy-sys", "dep:os_socketaddr", "dep:tracing", "tokio/sync"]
 ## Internal counters and scaffolding for integration tests. Never enable in production.
 test-helpers = []
+# Internal: the Verus proofs. Only `scripts/verus.sh` needs it.
+verify = ["dep:vstd"]
 
 [dependencies]
 io-uring = "0.7"
@@ -60,6 +65,8 @@ sideway = { version = "=0.4.3", optional = true }
 # with libclang >= 22, which 0.2.4's (0.66) did not.
 rdma-mummy-sys = { version = "0.2.6", optional = true }
 os_socketaddr = { version = "0.2", optional = true }
+# The library of Verus. Moves together with the release in scripts/verus.env.
+vstd = { version = "=0.0.0-2026-11-29-0413", optional = true }
 
 [dev-dependencies]
 iotgt = { path = ".", default-features = false, features = ["test-helpers"] }
