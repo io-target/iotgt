@@ -3,6 +3,8 @@
 //! and an orphaned op keeps the fd it names open until then.
 
 use std::future::Future;
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::pin::Pin;
@@ -98,6 +100,53 @@ fn drop_completed_but_unconsumed_op() {
 
         drop(op); // completed, never consumed
         assert_eq!(reactor.pending_ops(), 0, "completed-unconsumed op leaked");
+    });
+}
+
+/// A multishot op dropped after a result, with the kernel still armed.
+#[test]
+fn dropped_multishot_op_drains() {
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+    let reactor = rt.reactor().clone();
+
+    rt.block_on(async move {
+        let fd = SharedFd::new(a);
+        let events = u32::from(libc::POLLIN.cast_unsigned());
+        let mut op = ops::poll_add_multi(&fd, events).unwrap();
+        b.write_all(b"x").unwrap();
+        let ready = op.next().await.expect("still armed").unwrap();
+        assert_ne!(ready & events, 0);
+
+        drop(op);
+        assert_eq!(reactor.pending_ops(), 1, "entry freed before its last CQE");
+
+        wait_reclaimed(&reactor).await;
+        assert_eq!(reactor.pending_ops(), 0, "leaked multishot op entry");
+    });
+}
+
+/// A multishot op whose first CQE says that more will come (`F_MORE`), and
+/// finds the op dropped: it must not free the entry.
+#[test]
+fn dropped_multishot_op_outlives_its_first_cqe() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _host = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+    let reactor = rt.reactor().clone();
+
+    rt.block_on(async move {
+        let fd = SharedFd::new(listener);
+        // The kernel accepts the waiting connection when it takes the SQE,
+        // before it takes the cancel.
+        let op = ops::accept_multi(&fd).unwrap();
+        drop(op);
+
+        wait_reclaimed(&reactor).await;
+        assert_eq!(reactor.pending_ops(), 0, "leaked multishot op entry");
+        // That CQE, the cancel's, the op's last and one per sleep.
+        let stats = reactor.stats();
+        assert_eq!(stats.cqes, stats.sqes + 1, "no CQE with F_MORE came");
     });
 }
 
