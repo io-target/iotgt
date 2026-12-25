@@ -9,6 +9,8 @@
 #
 # The traces that tests/slotq_trace.rs records from the real slot engine must be
 # behaviours of its model, and the wrong trace it writes must not be one.
+#
+# A model may EXTEND the modules of another one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -26,9 +28,11 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+models=$(printf '%s:' "$PWD"/src/*/*.model)
+
 # tlc <spec.tla> <cfg>: TLC's exit code, its output in $tmp/out. $lib is where else
 # to look for modules.
-lib=
+lib=$models
 tlc() {
 	(cd "${1%/*}" && java -XX:+UseParallelGC -Djava.io.tmpdir="$tmp" -DTLA-Library="$lib" \
 		-cp "$jar" tlc2.TLC -workers 2 -metadir "$tmp/states" -config "${2#"${1%/*}/"}" "${1##*/}") >"$tmp/out" 2>&1
@@ -63,15 +67,14 @@ for cfg in src/*/*.model/broken/*.cfg; do
 	echo "ok   $cfg: violated, as it must be"
 done
 
-model=$PWD/src/engine/Slotq.model
 replay=src/engine/Slotq.model/replay
 SLOTQ_TRACES=$tmp cargo test --no-default-features --test slotq_trace >"$tmp/out" 2>&1 ||
 	fail "$replay: cargo test"
-lib=$model:$tmp
+lib=$models$tmp
 tlc "$replay/SlotqReplay.tla" "$replay/Replay.cfg" || fail "$replay"
 grep -q '^Model checking completed. No error has been found.' "$tmp/out" || fail "$replay"
 echo "ok   $replay: $(grep 'distinct states found' "$tmp/out" | tail -1)"
-lib=$model:$tmp/wrong
+lib=$models$tmp/wrong
 if tlc "$replay/SlotqReplay.tla" "$replay/Replay.cfg"; then fail "$replay: the wrong trace is replayed"; fi
 grep -q '^Error: Deadlock reached.' "$tmp/out" || fail "$replay: the wrong trace"
 echo "ok   $replay: the wrong trace is refused, as it must be"
