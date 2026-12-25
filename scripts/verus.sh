@@ -1,9 +1,20 @@
 #!/bin/bash
 # Runs the Verus proofs and the trust gate (docs/architecture.md §11.1).
 # Installs nothing: it says what is missing.
+# usage: scripts/verus.sh [rdma]
+# `rdma` adds the proofs in src/rdma, which need rdma-core to build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/verus.env
+
+case ${1-} in
+'') features=verify skip=(--exclude-dir=rdma) ;;
+rdma) features=verify,rdma skip=() ;;
+*)
+    echo "usage: scripts/verus.sh [rdma]" >&2
+    exit 2
+    ;;
+esac
 
 die() {
     printf 'scripts/verus.sh: %s\n' "$@" >&2
@@ -65,7 +76,7 @@ trap 'rm -f "$log"' EXIT
 # `focus` is `verify` without the proofs of `vstd`.
 verify() {
     cargo clean -q -p iotgt
-    cargo verus focus --no-default-features --features verify -- --no-cheating "$@" 2>&1 | tee "$log"
+    cargo verus focus --no-default-features --features "$features" -- --no-cheating "$@" 2>&1 | tee "$log"
 }
 result() { grep '^verification results::' "$log" | tail -n 1; }
 
@@ -76,7 +87,7 @@ verified=$(result | sed -n 's/^verification results:: \([1-9][0-9]*\) verified, 
 # Each proof test has a twin that states a wrong answer. All at once: the
 # rest still verifies, and there is one error per twin. Those errors are what
 # must happen, so they are shown only if the result is another one.
-twins=$(grep -rhF '#[cfg(pdd_refute)]' src | wc -l) || die "no proof test has a twin"
+twins=$(grep -rhF "${skip[@]}" '#[cfg(pdd_refute)]' src | wc -l) || die "no proof test has a twin"
 echo "now the $twins twins, wrong on purpose, that Verus must reject"
 verify --cfg pdd_refute >/dev/null || true
 [ "$(result)" = "verification results:: $verified verified, $twins errors" ] || {

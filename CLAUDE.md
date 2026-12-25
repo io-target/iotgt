@@ -37,6 +37,7 @@ cargo doc --no-default-features --features control,harness --no-deps
 testing/tlc.sh                               # TLA+ models (src/*/*.model); needs java and cargo
 cargo publish --dry-run                      # never without --dry-run
 scripts/verus.sh                             # the Verus proofs; says which release to install
+scripts/verus.sh rdma                        # also those in src/rdma; needs rdma-core
 ```
 
 Every feature combination must build without warnings (an import only
@@ -44,8 +45,9 @@ one feature uses is gated with it); CI (`.github/workflows/ci.yml`)
 checks each one.
 
 A change to a function with a `verus_spec` line, or to a `proof.rs`, must
-also pass `scripts/verus.sh`. `docs/architecture.md` §11.1 says what is
-proven, what is trusted, and where contracts and proofs go.
+also pass `scripts/verus.sh`, or in `src/rdma` `scripts/verus.sh rdma`.
+`docs/architecture.md` §11.1 says what is proven, what is trusted, and
+where contracts and proofs go.
 
 Lints are set in `Cargo.toml`'s `[lints]`: `unsafe_op_in_unsafe_fn` is
 deny; `missing_docs`, `undocumented_unsafe_blocks`, and

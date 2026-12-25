@@ -747,7 +747,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Unit | per module (`cargo test`) |
 | Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code, and on the traces of `tests/slotq_trace.rs` (§1.1). Needs `java` and `cargo`, and `curl` for the first run. CI runs it |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
-| Proofs | `scripts/verus.sh` (§11.1) |
+| Proofs | `scripts/verus.sh` and `scripts/verus.sh rdma` (§11.1) |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
 | Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/stream_sender_fallback.rs`, `tests/backend_file_backend.rs`, `tests/backend_fd_reuse.rs` |
 | Frontend | `tests/blk_frontend.rs`: the `blk` protocol end to end, with no NVMe code |
@@ -788,7 +788,8 @@ lemma of the proof file, `vstd::prelude::proof!(proof::<lemma>(..));`,
 directly under `#[cfg(feature = "verify")]`. No build has code for the call.
 
 `scripts/verus.sh` needs the release that `scripts/verus.env` names, and
-no rdma-core: default features are off. It passes only if
+no rdma-core: default features are off. `scripts/verus.sh rdma` adds the
+proofs in `src/rdma`, and needs rdma-core. Each passes only if
 
 1. the trust gate holds: there is no `assume` or `admit`; every other
    assumption is in a proof file, with a `// TRUSTED: <why>` comment
@@ -796,12 +797,12 @@ no rdma-core: default features are off. It passes only if
    itself refuses an `external_body`, `assume_specification` or axiom that
    is not marked `#[verus::trusted]`;
 2. every proof holds;
-3. Verus rejects every twin.
+3. Verus rejects every twin that the run builds.
 
 Left to review: a proof test without a twin, an assumption that a macro of
 ours marks as trusted, and a `cfg` in a proven body, of which Verus sees
-only one side. A contract in a module behind another feature is not
-checked: such a proof needs a run of its own.
+only one side. A contract in a module behind another feature than
+`rdma` is not checked: such a proof needs a run of its own.
 
 ## 12. Milestones
 
