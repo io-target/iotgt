@@ -174,9 +174,27 @@ Each row also has a deliberately broken variant of the model, in
 
 The model leaves out the data buffers and the pool, the poison hook, the
 send list, teardown, and tags out of range (`slot()` panics on them). It
-does not check that a slot task gets the command submitted to it. It is
-tied to the code only by the Rust lines it quotes: no test replays the
-code against it. All limits are at the top of `Slotq.tla`.
+does not check that a slot task gets the command submitted to it.
+
+The model's link to the code is **trace replay**. `tests/slotq_trace.rs`
+drives a real `SlotArray` of 2 slots. After each call it records the slot
+states, `executing()`, `free_tags()`, `violation()`, and which tasks are
+parked: polled to `Pending`, and not woken since. `testing/tlc.sh` then
+lets TLC check that each trace is a behaviour of the model:
+
+| Replayed trace | With which transport |
+|----------------|----------------------|
+| a whole lifecycle, the slot task parked first; the freed tag is claimed again | legal |
+| respond while receiving, after a `stash_cmd` | legal |
+| backpressure: no free tag, `await_tag` parks, a release wakes it, and it claims | legal |
+| each refused transition: `submit`, `stash_cmd`, `respond_receiving`, `begin_respond` and `release_tag`, each in its four wrong states, then a second refused call | misbehaving |
+| a refused call wakes a parked `await_tag`, which then ends | misbehaving |
+
+`claim_tag` has no refused trace: the freelist holds only Free slots. The
+script also replays a wrong trace, the lifecycle without its
+`begin_respond`, and fails if the model allows it. A replay says nothing
+about calls in an order that no trace has. All limits are at the top of
+`Slotq.tla`.
 
 ## 2. Process and thread model
 
@@ -725,7 +743,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Layer | What |
 |-------|------|
 | Unit | per module (`cargo test`) |
-| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1). Needs `java`, and `curl` for the first run. CI runs it |
+| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code, and on the traces of `tests/slotq_trace.rs` (§1.1). Needs `java` and `cargo`, and `curl` for the first run. CI runs it |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
 | Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/stream_sender_fallback.rs`, `tests/backend_file_backend.rs`, `tests/backend_fd_reuse.rs` |
