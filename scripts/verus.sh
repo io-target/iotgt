@@ -70,10 +70,13 @@ verified=$(result | sed -n 's/^verification results:: \([1-9][0-9]*\) verified, 
 [ -n "$verified" ] || die "Verus proved nothing"
 
 # Each proof test has a twin that states a wrong answer. All at once: the
-# rest still verifies, and there is one error per twin.
+# rest still verifies, and there is one error per twin. Those errors are what
+# must happen, so they are shown only if the result is another one.
 twins=$(grep -rhF '#[cfg(pdd_refute)]' src | wc -l) || die "no proof test has a twin"
-echo "now the $twins twins that Verus must reject:"
-verify --cfg pdd_refute || true
-[ "$(result)" = "verification results:: $verified verified, $twins errors" ] ||
+echo "now the $twins twins, wrong on purpose, that Verus must reject"
+verify --cfg pdd_refute >/dev/null || true
+[ "$(result)" = "verification results:: $verified verified, $twins errors" ] || {
+    cat "$log" >&2
     die "wanted: $verified verified, $twins errors" "found:  $(result)"
+}
 echo "scripts/verus.sh: passed: $verified verified, $twins twins rejected"
