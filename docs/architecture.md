@@ -579,8 +579,9 @@ contract of `Queue::spawn_sender`, taken as given).
 | the rows of §1.1, except the last | nothing |
 | the last row of §1.1: a parked `await_tag` is woken | no shutdown, `exec` returns, and every send completes |
 
-The two rows of §1.1 for a misbehaving transport say little here, where no
-call is ever refused.
+The first five rows have a broken variant each, in `TeardownBroken.tla`.
+Those of §1.1 are in the slot model. Its two rows for a misbehaving
+transport say little here, where no call is ever refused.
 
 Not every reply is sent. A slot that is still Ready when the first wait of
 `shutdown` ends, or still Executing when that wait runs out of budget, can
