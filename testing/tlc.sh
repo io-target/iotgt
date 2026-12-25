@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check the TLA+ models beside the code (src/*/*.model) with TLC.
-# Needs java and cargo, and curl for the first run.
+# Needs java, cargo and io_uring, and curl for the first run.
 #
 # Every <X>.cfg of a model must pass on its <Module>Spec.tla. Every
 # broken/<Property>.cfg must fail on its <Module>Broken.tla, with that property:
@@ -9,6 +9,9 @@
 #
 # The traces that tests/slotq_trace.rs records from the real slot engine must be
 # behaviours of its model, and the wrong trace it writes must not be one.
+#
+# The tests of tests/uring_drop_stress.rs record what they see of the reactor. Its
+# model must take each recording, and none of them once it is falsified.
 #
 # A model may EXTEND the modules of another one.
 set -euo pipefail
@@ -78,3 +81,24 @@ lib=$models$tmp/wrong
 if tlc "$replay/SlotqReplay.tla" "$replay/Replay.cfg"; then fail "$replay: the wrong trace is replayed"; fi
 grep -q '^Error: Deadlock reached.' "$tmp/out" || fail "$replay: the wrong trace"
 echo "ok   $replay: the wrong trace is refused, as it must be"
+
+IOTGT_TRACE_DIR=$tmp/traces cargo test --no-default-features --test uring_drop_stress
+model=src/uring/Reactor.model
+for trace in "$tmp"/traces/*/; do
+	test=$(basename "$trace")
+	lib=$trace
+	for cfg in "$model"/trace/*.cfg; do
+		tlc "$model/ReactorTrace.tla" "$cfg" || true
+		if [ "${cfg##*/}" = Replay.cfg ]; then
+			# The model has taken the last event.
+			want='^Error: Invariant Unfinished is violated' result=accepted
+		else
+			want='^Model checking completed. No error has been found.' result=rejected
+		fi
+		grep -q "$want" "$tmp/out" || {
+			cat "$trace/Trace.tla"
+			fail "$cfg: $test not $result"
+		}
+		echo "ok   $cfg: $test $result, as it must be"
+	done
+done

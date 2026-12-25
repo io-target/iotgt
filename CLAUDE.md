@@ -34,7 +34,7 @@ cargo test --no-default-features --features control,harness   # no rdma-core nee
 cargo clippy --all-targets
 cargo fmt
 cargo doc --no-default-features --features control,harness --no-deps
-testing/tlc.sh                               # TLA+ models (src/*/*.model); needs java and cargo
+testing/tlc.sh                               # TLA+ models (src/*/*.model); needs java, cargo and io_uring
 cargo publish --dry-run                      # never without --dry-run
 scripts/verus.sh                             # the Verus proofs; says which release to install
 ```
@@ -88,10 +88,10 @@ protocol.
 `slotq.rs`, and `src/uring/Reactor.model/` one of the slab entries in
 `op.rs` and `reactor.rs`: change model and code together.
 `testing/tlc.sh` replays the traces of `tests/slotq_trace.rs` against the
-first. `src/queue/Teardown.model/` models the send list (`slotq.rs`), the
-pool's `alloc_await` and `close` (`pool.rs`), `slot_loop`
-(`queue/slots.rs`) and `shutdown` (`queue/teardown.rs`): change these
-together, too.
+first, and those of `tests/uring_drop_stress.rs` against the second.
+`src/queue/Teardown.model/` models the send list (`slotq.rs`), the pool's
+`alloc_await` and `close` (`pool.rs`), `slot_loop` (`queue/slots.rs`) and
+`shutdown` (`queue/teardown.rs`): change these together, too.
 
 Threading (`harness`): a control thread on plain Tokio accepts, runs the
 transport's handshake, and routes the connection to a pinned queue
