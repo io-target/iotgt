@@ -169,6 +169,9 @@ The last row assumes that `exec` returns and that the send path releases
 every tag it was given. If the send path dies first, the claim sleeps
 ([`roadmap.md`](roadmap.md) §3, item 2).
 
+Each row also has a deliberately broken variant of the model, in
+`SlotqBroken.tla`. The script fails if TLC does not find it wrong.
+
 The model leaves out the data buffers and the pool, the poison hook, the
 send list, teardown, and tags out of range (`slot()` panics on them). It
 does not check that a slot task gets the command submitted to it. It is
