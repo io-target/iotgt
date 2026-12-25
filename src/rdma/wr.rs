@@ -11,10 +11,14 @@ use sideway::ibverbs::queue_pair::{
     GenericQueuePair, PostSendGuard, QueuePair, SetScatterGatherEntry, WorkRequestFlags,
 };
 
+#[cfg(feature = "verify")]
+mod proof;
+
 /// The class of an RDMA work request, encoded in a wr_id's high byte (bits
 /// 40..48); the low 32 bits carry the slot tag or recv-buffer index. Every
 /// wr_id is built with [`WrId::encode`] and every completion decoded with
 /// [`WrId::decode`], so the completion dispatch match stays exhaustive.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WrKind {
     /// Request-message RECV (low bits = recv-buffer index).
@@ -27,10 +31,12 @@ pub enum WrKind {
     Read,
 }
 
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 impl WrKind {
     /// High-byte code — kept identical to the original `WR_*` constants (1..=4)
     /// so no posted/completed wr_id value changes.
     #[inline]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(code => ensures code == proof::code(self)))]
     const fn code(self) -> u64 {
         match self {
             WrKind::Recv => 1,
@@ -43,6 +49,7 @@ impl WrKind {
     /// The class named by a raw wr_id's high byte, or `None` if it is unknown
     /// (impossible for an id we posted — a defensive guard, not a wire case).
     #[inline]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(kind => ensures kind == proof::kind_of(id)))]
     pub fn from_id(id: u64) -> Option<WrKind> {
         match (id >> 40) & 0xff {
             1 => Some(WrKind::Recv),
@@ -54,6 +61,7 @@ impl WrKind {
     }
 
     /// Short label for completion-error diagnostics.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn name(self) -> &'static str {
         match self {
             WrKind::Recv => "RECV",
@@ -65,6 +73,7 @@ impl WrKind {
 }
 
 /// A decoded work-request id: its [`WrKind`] class and the low-32-bit tag/index.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WrId {
     /// The work-request class (the wr_id's high byte).
@@ -73,23 +82,30 @@ pub struct WrId {
     pub low: u32,
 }
 
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 impl WrId {
     /// A work-request id of class `kind` carrying tag/index `low`.
     #[inline]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(id => ensures id.kind == kind && id.low == low))]
     pub fn new(kind: WrKind, low: u32) -> WrId {
         WrId { kind, low }
     }
 
     /// Pack into the raw `wr_id` posted on a work request.
     #[inline]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(id => ensures id == proof::packed(self), proof::unpacked(id) == Some(self)))]
     pub fn encode(self) -> u64 {
+        #[cfg(feature = "verify")]
+        vstd::prelude::proof!(proof::round_trip(self));
         (self.kind.code() << 40) | u64::from(self.low)
     }
 
     /// Unpack a completion's raw `wr_id`, or `None` if its class byte is unknown.
     #[inline]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(decoded => ensures decoded == proof::unpacked(id)))]
     pub fn decode(id: u64) -> Option<WrId> {
-        WrKind::from_id(id).map(|kind| WrId {
+        let kind = WrKind::from_id(id)?;
+        Some(WrId {
             kind,
             low: (id & 0xffff_ffff) as u32,
         })

@@ -806,19 +806,24 @@ on `vstd`, the library of Verus.
 | Proven | Contract |
 |--------|----------|
 | `range_fits` in `engine/backend.rs`, the check behind `Backend::check_range` | true exactly when `slba + nlb <= nr_blocks`, as a sum that cannot wrap. No overflow, no panic |
+| `WrId::encode` in `rdma/wr.rs` | the class byte (1 to 4) from bit 40 on, the tag in the low 32 bits; unpacking that gives back the same class and tag, for all of them |
+| `WrId::decode`, `WrKind::from_id` | the class of bits 40..48, and for `decode` the tag of the low 32 bits; `None` exactly when the class byte is not 1 to 4. The other bits, which `encode` leaves zero, are ignored |
 
 Not proven: that `check_range` turns `false` into `OutOfRange` (one `if`;
 Verus cannot read the trait), that a backend calls it, and a backend's own
-`check_range`.
+`check_range`; that a posted id comes from `encode` and a completion goes
+through `decode`, and that the HCA returns the id it was given.
 
-Trusted: Verus, its solver Z3, `vstd` with its contract for `checked_add`,
-and rustc. Verus runs on a Rust of its own, not the one that builds a
-release. No assumption is written in this crate.
+Trusted: Verus, its solver Z3, `vstd` with its contracts for `checked_add`,
+`u64::from` and `?` on an `Option`, and rustc. Verus runs on a Rust of its
+own, not the one that builds a release. No assumption is written in this
+crate.
 
 A contract is one attribute line on the function; its text and the proof
-tests are in a proof file next to it (`engine/backend/proof.rs`). A proof
-test calls the function and states one answer, which must follow from the
-contract alone. Its twin states the wrong answer.
+tests are in a proof file next to it (`engine/backend/proof.rs`,
+`rdma/wr/proof.rs`). A proof test calls the function and states one answer,
+which must follow from the contract alone. Its twin states the wrong
+answer.
 
 Verus reads a type, and a function without `self` in an impl, only under a
 line `#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]`. Each
