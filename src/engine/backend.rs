@@ -222,22 +222,36 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Bounds-check an LBA range against the device.
     fn check_range(&self, slba: u64, nlb: u64) -> Result<(), BackendError> {
-        if slba
-            .checked_add(nlb)
-            .is_none_or(|end| end > self.nr_blocks())
-        {
+        if !range_fits(slba, nlb, self.nr_blocks()) {
             return Err(BackendError::OutOfRange);
         }
         Ok(())
     }
 }
 
+/// Whether the `nlb` blocks from `slba` on end within a device of
+/// `nr_blocks`.
+fn range_fits(slba: u64, nlb: u64, nr_blocks: u64) -> bool {
+    match slba.checked_add(nlb) {
+        Some(end) => end <= nr_blocks,
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::BackendError;
+    use super::{BackendError, range_fits};
 
     /// Linux EIO, spelled out: `engine` takes no external crate, so no `libc`.
     const EIO: i32 = 5;
+
+    #[test]
+    fn range_fits_up_to_the_last_block() {
+        assert!(range_fits(8, 8, 100));
+        assert!(range_fits(92, 8, 100));
+        assert!(!range_fits(93, 8, 100));
+        assert!(!range_fits(u64::MAX, 1, u64::MAX));
+    }
 
     #[test]
     fn backend_error_displays_each_variant() {
