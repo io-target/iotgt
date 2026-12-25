@@ -42,6 +42,7 @@ Section numbers are stable. Other documents point at them (for example
 - [9. Control plane](#9-control-plane)
 - [10. CPU affinity and NUMA](#10-cpu-affinity-and-numa)
 - [11. Testing strategy](#11-testing-strategy)
+  - [11.1 Proofs](#111-proofs)
 - [12. Milestones](#12-milestones)
 - [13. Risks](#13-risks)
 
@@ -728,6 +729,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Unit | per module (`cargo test`) |
 | Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1). Needs `java`, and `curl` for the first run. CI runs it |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
+| Proofs | `scripts/verus.sh` (§11.1) |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
 | Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/stream_sender_fallback.rs`, `tests/backend_file_backend.rs`, `tests/backend_fd_reuse.rs` |
 | Frontend | `tests/blk_frontend.rs`: the `blk` protocol end to end, with no NVMe code |
@@ -735,6 +737,46 @@ Controlled by `TargetConfig::pin_threads`.
 
 The library has no VM suite of its own yet. [`testing/`](../testing/README.md)
 holds a copy of the VM runner for when it does.
+
+### 11.1 Proofs
+
+[Verus](https://github.com/verus-lang/verus) checks the contract of a
+function against the body that ships, for every input. A build without
+the internal feature `verify` contains nothing of it and does not depend
+on `vstd`, the library of Verus.
+
+| Proven | Contract |
+|--------|----------|
+| `range_fits` in `engine/backend.rs`, the check behind `Backend::check_range` | true exactly when `slba + nlb <= nr_blocks`, as a sum that cannot wrap. No overflow, no panic |
+
+Not proven: that `check_range` turns `false` into `OutOfRange` (one `if`;
+Verus cannot read the trait), that a backend calls it, and a backend's own
+`check_range`.
+
+Trusted: Verus, its solver Z3, `vstd` with its contract for `checked_add`,
+and rustc. Verus runs on a Rust of its own, not the one that builds a
+release. No assumption is written in this crate.
+
+A contract is one attribute line on the function; its text and the proof
+tests are in a proof file next to it (`engine/backend/proof.rs`). A proof
+test calls the function and states one answer, which must follow from the
+contract alone. Its twin states the wrong answer.
+
+`scripts/verus.sh` needs the release that `scripts/verus.env` names, and
+no rdma-core: default features are off. It passes only if
+
+1. the trust gate holds: there is no `assume` or `admit`; every other
+   assumption is in a proof file, with a `// TRUSTED: <why>` comment
+   directly above it; and the feature `verify` changes no body. Verus
+   itself refuses an `external_body`, `assume_specification` or axiom that
+   is not marked `#[verus::trusted]`;
+2. every proof holds;
+3. Verus rejects every twin.
+
+Left to review: a proof test without a twin, an assumption that a macro of
+ours marks as trusted, and a `cfg` in a proven body, of which Verus sees
+only one side. A contract in a module behind another feature is not
+checked: such a proof needs a run of its own.
 
 ## 12. Milestones
 
