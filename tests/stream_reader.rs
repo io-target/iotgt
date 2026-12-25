@@ -6,6 +6,7 @@
 
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -81,10 +82,12 @@ fn fill_empty_on_eof() {
 #[test]
 fn fill_refills_after_full_consume() {
     let (client, server) = UnixStream::pair().unwrap();
+    let (consumed, first_consumed) = mpsc::channel();
     let writer = thread::spawn(move || {
         send_all(client.as_raw_fd(), b"AAAA");
-        // Separate the two sends so the first recv returns only "AAAA".
-        thread::sleep(Duration::from_millis(20));
+        // Send "BBBB" only after the reader has consumed "AAAA", so that
+        // the first recv cannot return both.
+        first_consumed.recv().unwrap();
         send_all(client.as_raw_fd(), b"BBBB");
         thread::sleep(Duration::from_millis(50));
         drop(client);
@@ -98,6 +101,7 @@ fn fill_refills_after_full_consume() {
         assert_eq!(window, b"AAAA", "first window");
         let len = window.len();
         reader.consume(len);
+        consumed.send(()).unwrap();
 
         let window = reader.fill().await.unwrap();
         assert_eq!(window, b"BBBB", "refilled window after full consume");
