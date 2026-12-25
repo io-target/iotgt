@@ -25,8 +25,9 @@ found=$(verus --version 2>&1) || true
 # `assume` and `admit`, and an `external_body`, `assume_specification` or
 # axiom that is not marked `#[verus::trusted]`. This half reads the source,
 # line by line:
-# - Outside the proof files (`proof.rs`), Verus shows only as `mod proof;`
-#   and as contracts, with no other attribute behind them. So the feature
+# - Outside the proof files (`proof.rs`), Verus shows only as `mod proof;`,
+#   as contracts with no other attribute behind them, as the bare marker
+#   `verus_verify`, and as calls of a lemma of the proof file. So the feature
 #   cannot give Verus another body than the one that ships.
 # - In a proof file, `// TRUSTED: <why>` stands directly above each
 #   assumption; only comments and attributes may come between.
@@ -37,14 +38,17 @@ awk '
     /\/\*|\*\// { bad("no block comments: this check reads single lines") }
     /^ *\/\// { if (/^ *\/\/ TRUSTED: *[^ ]/) reason = 1; next }
     !proof {
-        if (gate && !/^mod proof;$/) bad("only `mod proof;` may depend on the feature `verify`")
-        gate = /^#\[cfg\(feature = "verify"\)\]$/
+        lemma = gate && /^ +vstd::prelude::proof!\(proof::[a-z_]+\([a-z_, ]*\)\);$/
+        if (gate && !lemma && !/^mod proof;$/)
+            bad("only `mod proof;` and a call of a lemma may depend on the feature `verify`")
+        gate = /^ *#\[cfg\(feature = "verify"\)\]$/
+        marker = /^ *#\[cfg_attr\(feature = "verify", vstd::prelude::verus_verify\)\]$/
         # Without its balanced parentheses, a contract alone leaves `)]`.
         rest = $0
         if (sub(/^ *#\[cfg_attr\(feature = "verify", vstd::prelude::verus_spec/, "", rest))
             while (gsub(/\([^()]*\)/, "", rest)) continue
-        if (rest != ")]" && !gate && /"verify"|verus|vstd|pdd_refute/)
-            bad("Verus belongs in a proof file; here only a contract may name it")
+        if (rest != ")]" && !gate && !lemma && !marker && /"verify"|verus|vstd|pdd_refute/)
+            bad("Verus belongs in a proof file; here only a contract, a marker or a call of a lemma may name it")
         next
     }
     /(^|[^a-z_])(assume|admit)([^a-z_]|$)/ { bad("prove it: `assume` and `admit` are refused") }

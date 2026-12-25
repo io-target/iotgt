@@ -820,6 +820,13 @@ tests are in a proof file next to it (`engine/backend/proof.rs`). A proof
 test calls the function and states one answer, which must follow from the
 contract alone. Its twin states the wrong answer.
 
+Verus reads a type, and a function without `self` in an impl, only under a
+line `#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]`. Each
+function of such an impl needs a `verus_spec` line, a bare one if it has no
+contract. Where a contract does not follow by itself, the body may call a
+lemma of the proof file, `vstd::prelude::proof!(proof::<lemma>(..));`,
+directly under `#[cfg(feature = "verify")]`. No build has code for the call.
+
 `scripts/verus.sh` needs the release that `scripts/verus.env` names, and
 no rdma-core: default features are off. It passes only if
 
