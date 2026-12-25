@@ -71,22 +71,46 @@ pub fn spread_cpus(ngroups: usize, topo: &CpuTopology) -> Vec<CpuSet> {
 
 /// Largest-remainder apportionment of `seats` to `weights.len()` nodes
 /// with a floor of one seat each. Requires `seats >= weights.len()`
-/// and a positive total weight. Ties go to the lower node index, so
-/// the result is deterministic.
+/// and a positive total weight, whose product with the spare seats
+/// fits in `usize`. Ties go to the lower node index, so the result is
+/// deterministic.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(out => requires proof::can_apportion(seats, weights), ensures proof::apportioned(out, seats, weights)))]
 fn apportion(seats: usize, weights: &[usize]) -> Vec<usize> {
     let spare = seats - weights.len();
     let mut total = 0;
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::can_apportion(seats, weights), proof::summed(weights, iter.index(), total)))]
     for &w in weights {
         total += w;
     }
-    let mut out: Vec<usize> = weights.iter().map(|w| 1 + spare * w / total).collect();
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_floors_fit(seats, weights));
+    let mut out: Vec<usize> = weights
+        .iter()
+        .map(
+            #[cfg_attr(verus_only, vstd::prelude::verus_spec(share: usize => requires proof::is_weight(*w, weights), ensures proof::is_floor(share, seats, weights, *w)))]
+            |w| 1 + spare * w / total,
+        )
+        .collect();
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_floors_sum(out, seats, weights));
     let mut assigned = 0;
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::floors_summed(out, seats, iter.index(), assigned)))]
     for &seat in &out {
         assigned += seat;
     }
     let mut order: Vec<usize> = (0..weights.len()).collect();
-    order.sort_by_key(|i| (std::cmp::Reverse(spare * weights[*i] % total), *i));
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_can_sort(order, weights));
+    order.sort_by_key(
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(key: (std::cmp::Reverse<usize>, usize) => requires proof::is_index(*i, weights), ensures proof::is_key(key, *i, weights, spare, total)))]
+        |i| (std::cmp::Reverse(spare * weights[*i] % total), *i),
+    );
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_sorted(order, weights));
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::topped_up(out, order, weights, assigned, iter.index())))]
     for &i in order.iter().take(seats - assigned) {
+        #[cfg(feature = "verify")]
+        vstd::prelude::proof!(proof::lemma_one_more(out, i));
         out[i] += 1;
     }
     out

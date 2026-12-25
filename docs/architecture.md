@@ -863,20 +863,28 @@ on `vstd`, the library of Verus.
 | `WrId::encode` in `rdma/wr.rs` | the class byte (1 to 4) from bit 40 on, the tag in the low 32 bits; unpacking that gives back the same class and tag, for all of them |
 | `WrId::decode`, `WrKind::from_id` | the class of bits 40..48, and for `decode` the tag of the low 32 bits; `None` exactly when the class byte is not 1 to 4. The other bits, which `encode` leaves zero, are ignored |
 | `split_even` in `cpus/spread.rs`, the group quotas of one node | for `n < usize::MAX`: `k` parts that sum to `n` (if `k > 0`), differ by at most one, the larger ones first. No arithmetic overflow, no division by zero |
+| `apportion` in `cpus/spread.rs`, the group seats of each node | for at least as many seats as nodes, a positive total weight, and spare seats times total weight within `usize`: one count per node, each at least 1, and they sum to `seats`. No arithmetic overflow, no division by zero, no index out of bounds |
 
 Not proven: that `check_range` turns `false` into `OutOfRange` (one `if`;
 Verus cannot read the trait), that a backend calls it, and a backend's own
 `check_range`; that a posted id comes from `encode` and a completion goes
 through `decode`, and that the HCA returns the id it was given.
 
-Not proven either: that `pack_node`, which Verus does not read, keeps the
-precondition of `split_even`. It does: it splits the length of a
-`Vec<usize>`, far below `usize::MAX`.
+Not proven either: that `apportion` follows the weights (the largest
+remainder first is only tested), and that the callers keep the
+preconditions, because Verus does not read them. `pack_node` splits the
+length of a `Vec<usize>`, far below `usize::MAX`. `spread_cpus` calls
+`apportion` only with at least as many groups as nodes, no node is empty, and
+the weights count CPUs. Only a group count of about 2^64 divided by the
+number of CPUs breaks a precondition: the product then overflows, and
+nothing checks for it.
 
 Trusted: Verus, its solver Z3, `vstd` with its contracts for the std
 functions that the proven bodies call, and rustc. Verus runs on a Rust of
-its own, not the one that builds a release. This crate adds one assumption
-about std, in `cpus/spread/proof.rs`: that `usize::from(bool)` gives 0 or 1.
+its own, not the one that builds a release. This crate adds three
+assumptions about std, all in `cpus/spread/proof.rs`: what the type `Reverse`
+is, that `Reverse<usize>` has a total order (`sort_by_key` asks for one), and
+that `usize::from(bool)` gives 0 or 1.
 
 A contract is one attribute line on the function; its text, the lemmas and
 the proof tests are in a proof file next to it (`engine/backend/proof.rs`,
