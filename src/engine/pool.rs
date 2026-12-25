@@ -246,45 +246,65 @@ impl SlotData {
 
     /// Copy `src` into the buffer at logical offset `off`, crossing
     /// segment boundaries as needed.
-    pub fn write_at(&mut self, mut off: usize, mut src: &[u8]) {
-        for seg in &self.segs[..self.nsegs as usize] {
-            if src.is_empty() {
-                return;
-            }
-            if off >= seg.len {
-                off -= seg.len;
-                continue;
-            }
-            let take = (seg.len - off).min(src.len());
-            // SAFETY: ptr.add(off)..+take stays within this owned segment
-            // (off < seg.len, take <= seg.len - off); src is disjoint.
-            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), seg.ptr.add(off), take) };
-            src = &src[take..];
-            off = 0;
+    pub fn write_at(&mut self, off: usize, mut src: &[u8]) {
+        let segs = self.segs();
+        let mut left = Left {
+            seg: 0,
+            off,
+            len: src.len(),
+        };
+        while let Some((i, o, n)) = next_piece(segs, &mut left) {
+            let (piece, rest) = src.split_at(n);
+            // SAFETY: ptr.add(o)..+n stays within this owned segment (the
+            // contract of `next_piece`); `piece` holds n bytes and is disjoint.
+            unsafe { std::ptr::copy_nonoverlapping(piece.as_ptr(), segs[i].ptr.add(o), n) };
+            src = rest;
         }
-        debug_assert!(src.is_empty(), "write_at past end of buffer");
+        debug_assert!(left.len == 0, "write_at past end of buffer");
     }
 
     /// Invoke `f` with each contiguous sub-slice of the logical range
     /// `[off, off+len)`, in order.
-    pub fn for_each_seg(&self, mut off: usize, mut len: usize, mut f: impl FnMut(&[u8])) {
-        for seg in &self.segs[..self.nsegs as usize] {
-            if len == 0 {
-                return;
-            }
-            if off >= seg.len {
-                off -= seg.len;
-                continue;
-            }
-            let take = (seg.len - off).min(len);
-            // SAFETY: ptr.add(off)..+take stays within this owned segment.
-            let chunk = unsafe { std::slice::from_raw_parts(seg.ptr.add(off), take) };
-            f(chunk);
-            len -= take;
-            off = 0;
+    pub fn for_each_seg(&self, off: usize, len: usize, mut f: impl FnMut(&[u8])) {
+        let segs = self.segs();
+        let mut left = Left { seg: 0, off, len };
+        while let Some((i, o, n)) = next_piece(segs, &mut left) {
+            // SAFETY: ptr.add(o)..+n stays within this owned segment (the
+            // contract of `next_piece`).
+            f(unsafe { std::slice::from_raw_parts(segs[i].ptr.add(o), n) });
         }
-        debug_assert_eq!(len, 0, "for_each_seg past end of buffer");
+        debug_assert_eq!(left.len, 0, "for_each_seg past end of buffer");
     }
+}
+
+/// What is left of a logical range: `len` bytes, the first one `off` bytes
+/// into segment `seg` or beyond it.
+struct Left {
+    seg: usize,
+    off: usize,
+    len: usize,
+}
+
+/// The next contiguous piece of `left`, as (segment index, offset in that
+/// segment, length), taken off the front of `left`. `None` when no byte of
+/// `left` lies in `segs`: then `left.len` counts the bytes past the end.
+#[inline]
+fn next_piece(segs: &[Seg], left: &mut Left) -> Option<(usize, usize, usize)> {
+    while left.len > 0 && left.seg < segs.len() {
+        let seg_len = segs[left.seg].len;
+        if left.off >= seg_len {
+            left.off -= seg_len;
+            left.seg += 1;
+            continue;
+        }
+        let take = (seg_len - left.off).min(left.len);
+        let piece = (left.seg, left.off, take);
+        left.seg += 1;
+        left.off = 0;
+        left.len -= take;
+        return Some(piece);
+    }
+    None
 }
 
 /// A free run of contiguous pages (page units, not bytes).
@@ -613,6 +633,57 @@ mod tests {
         d.for_each_seg(0, 5, |c| viaseg.extend_from_slice(c));
         assert_eq!(&viaseg, b"hello");
         assert_eq!(&d.as_slice()[..5], b"hello");
+    }
+
+    /// The pieces of the range, and how much of it lies past the end.
+    fn pieces(off: usize, len: usize) -> (Vec<(usize, usize, usize)>, usize) {
+        let segs = [10, 20].map(|len| Seg { len, ..NULL_SEG });
+        let mut left = Left { seg: 0, off, len };
+        let pieces = std::iter::from_fn(|| next_piece(&segs, &mut left)).collect();
+        (pieces, left.len)
+    }
+
+    #[test]
+    fn next_piece_walks_the_range_and_leaves_what_is_past_the_end() {
+        assert_eq!(pieces(5, 12), (vec![(0, 5, 5), (1, 0, 7)], 0));
+        assert_eq!(pieces(25, 12), (vec![(1, 15, 5)], 7));
+        assert_eq!(pieces(30, 4), (vec![], 4));
+        assert_eq!(pieces(5, 0), (vec![], 0));
+    }
+
+    /// A lease of two pages that do not touch.
+    fn scattered() -> SlotData {
+        let p = BufPool::new(4 * PAGE);
+        let pages: Vec<_> = (0..4).map(|_| p.alloc(PAGE).unwrap()).collect();
+        let mut pages = pages.into_iter();
+        drop(pages.next());
+        let _held = pages.next();
+        drop(pages.next());
+        p.alloc(2 * PAGE).unwrap()
+    }
+
+    #[test]
+    fn write_at_goes_on_in_the_source_after_a_seam() {
+        let mut d = scattered();
+        assert_eq!(d.segs().len(), 2);
+        d.write_at(PAGE - 2, &[1, 2, 3, 4, 5]);
+        let mut back = Vec::new();
+        d.for_each_seg(PAGE - 2, 5, |chunk| back.push(chunk.to_vec()));
+        assert_eq!(back, [vec![1, 2], vec![3, 4, 5]]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "write_at past end of buffer")]
+    fn write_at_past_the_end_panics_in_a_debug_build() {
+        SlotData::owned(PAGE).write_at(PAGE - 1, &[1, 2]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "for_each_seg past end of buffer")]
+    fn for_each_seg_past_the_end_panics_in_a_debug_build() {
+        SlotData::owned(PAGE).for_each_seg(PAGE - 1, 2, |_| {});
     }
 
     fn poll<T>(fut: std::pin::Pin<&mut impl Future<Output = T>>) -> Poll<T> {
