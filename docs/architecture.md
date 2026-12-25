@@ -36,6 +36,7 @@ Section numbers are stable. Other documents point at them (for example
 - [4. Reactor: io_uring under Tokio current-thread](#4-reactor-io_uring-under-tokio-current-thread)
 - [5. Transport contract](#5-transport-contract)
   - [5.1 NBD on the refactored base](#51-nbd-on-the-refactored-base)
+  - [5.2 The teardown model](#52-the-teardown-model)
 - [6. RDMA verbs/CM layer (`iotgt::rdma`, feature `rdma`)](#6-rdma-verbscm-layer-iotgtrdma-feature-rdma)
 - [7. Backend trait](#7-backend-trait)
 - [8. Buffer strategy](#8-buffer-strategy)
@@ -173,9 +174,10 @@ every tag it was given. If the send path dies first, the claim sleeps
 Each row also has a deliberately broken variant of the model, in
 `SlotqBroken.tla`. The script fails if TLC does not find it wrong.
 
-The model leaves out the data buffers and the pool, the poison hook, the
-send list, teardown, and tags out of range (`slot()` panics on them). It
-does not check that a slot task gets the command submitted to it.
+The model leaves out the data buffers, the poison hook, and tags out of
+range (`slot()` panics on them). The send list, waiting for pool pages
+and teardown are in a second model that extends this one (§5.2). It does
+not check that a slot task gets the command submitted to it.
 
 The model's link to the code is **trace replay**. `tests/slotq_trace.rs`
 drives a real `SlotArray` of 2 slots. After each call it records the slot
@@ -557,6 +559,43 @@ of a second protocol:
 first if you want to write a frontend. `examples/blk_target.rs` runs it
 as a whole target in one process: `cargo run --example blk_target`.
 
+### 5.2 The teardown model
+
+[`src/queue/Teardown.model/`](../src/queue/Teardown.model/Teardown.tla)
+extends the slot model of §1.1 with the send list, the send loop, a
+`lease_await` that parks on a full pool, and the steps of
+`Queue::shutdown`. TLC tries every interleaving for 2 slots and a pool of
+1 page, with a transport that follows this section: it stops intake before
+`shutdown`, and its send loop returns only with nothing in flight (the
+contract of `Queue::spawn_sender`, taken as given).
+
+| Checked | Assumed besides |
+|---------|-----------------|
+| slot memory is freed only when no slot is executing and the send loop has returned | nothing: `exec` or a send may never end, the send loop may give up or panic, and any wait may run out of budget |
+| `SendList::next` yields `None` only when the list is closed and empty | nothing |
+| once the pool is closed, no lease is parked | nothing |
+| `shutdown` ends, by the drain or by the leak | its future is polled and its timers fire |
+| `shutdown` ends by the drain | also: `exec` returns, the send loop does not panic, and a send ends after `Abort`, all within the budgets |
+| the rows of §1.1, except the last | nothing |
+| the last row of §1.1: a parked `await_tag` is woken | no shutdown, `exec` returns, and every send completes |
+
+The two rows of §1.1 for a misbehaving transport say little here, where no
+call is ever refused.
+
+Not every reply is sent. A slot that is still Ready when the first wait of
+`shutdown` ends, or still Executing when that wait runs out of budget, can
+push its reply after the send loop saw `None`. The reply stays in the list,
+and teardown is clean all the same if the slot ends within the second wait.
+No memory is in use then. A send loop that gives up leaves replies, too.
+
+The send loop of the model has one reply in hand at a time. `StreamSender`
+batches, and drains after `None`. The model also leaves out a transport
+without a send task (RDMA), a queue or a `shutdown` future that is dropped,
+the poison hook, the order in which the arena is released, leases taken by
+the recv path, and time. No trace of the code is replayed against it, as
+§1.1 does for the slots: only the quoted Rust lines tie it to the code.
+All limits are at the top of `Teardown.tla`.
+
 ## 6. RDMA verbs/CM layer (`iotgt::rdma`, feature `rdma`)
 
 | Submodule | Job |
@@ -745,7 +784,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Layer | What |
 |-------|------|
 | Unit | per module (`cargo test`) |
-| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code, and on the traces of `tests/slotq_trace.rs` (§1.1). Needs `java` and `cargo`, and `curl` for the first run. CI runs it |
+| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1, §5.2), and on the traces of `tests/slotq_trace.rs` (§1.1). Needs `java` and `cargo`, and `curl` for the first run. CI runs it |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
 | Proofs | `scripts/verus.sh` (§11.1) |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |

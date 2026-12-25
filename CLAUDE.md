@@ -86,7 +86,10 @@ protocol.
 
 `src/engine/Slotq.model/` is a TLA+ model of the slot lifecycle in
 `slotq.rs`: change both together. `testing/tlc.sh` replays the traces of
-`tests/slotq_trace.rs` against it.
+`tests/slotq_trace.rs` against it. `src/queue/Teardown.model/` models the
+send list (`slotq.rs`), the pool's `alloc_await` and `close` (`pool.rs`),
+`slot_loop` (`queue/slots.rs`) and `shutdown` (`queue/teardown.rs`):
+change these together, too.
 
 Threading (`harness`): a control thread on plain Tokio accepts, runs the
 transport's handshake, and routes the connection to a pinned queue
