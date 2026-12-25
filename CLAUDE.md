@@ -103,3 +103,17 @@ meet only in the queue's slot engine and send list.
 - **The module DAG above holds** (`tests/layering.rs`). `engine` stays
   dependency-free and in particular must not import `uring`; the pieces
   that need both live in their own modules (`stream`, `queue`).
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live as GitHub issues on `io-target/iotgt`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels, each named after its role (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root, created only when needed. See `docs/agents/domain.md`.
