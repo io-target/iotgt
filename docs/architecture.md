@@ -450,6 +450,9 @@ the kernel's completions. It does so for 3 ops, one of them multishot, on
 | nor does an `ASYNC_CANCEL` find another op |
 | an orphaned entry is freed in the end, or `Reactor`'s drop gives up and leaks it (2 ops only) |
 
+Each row also has a deliberately broken variant of the model, in
+`ReactorBroken.tla`. The script fails if TLC does not find it wrong.
+
 The cancel row is not obvious. An op can complete just before it is
 dropped. Its cancel is then still queued when the entry is freed, and the
 next op can get the same key. The cancel misses that op only because the
