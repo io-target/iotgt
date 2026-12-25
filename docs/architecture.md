@@ -34,6 +34,7 @@ Section numbers are stable. Other documents point at them (for example
 - [3. Module map, cross-module call flow](#3-module-map-cross-module-call-flow)
   - [3.1 Queue thread: the per-connection task set](#31-queue-thread-the-per-connection-task-set)
 - [4. Reactor: io_uring under Tokio current-thread](#4-reactor-io_uring-under-tokio-current-thread)
+  - [4.1 The entry-ownership model](#41-the-entry-ownership-model)
 - [5. Transport contract](#5-transport-contract)
   - [5.1 NBD on the refactored base](#51-nbd-on-the-refactored-base)
   - [5.2 The teardown model](#52-the-teardown-model)
@@ -431,6 +432,39 @@ Alternatives that were rejected:
 | tokio-uring | no multishot recv, no provided-buffer rings, no `SEND_ZC` notification control; owned buffers fight preallocated slots; maintenance mode |
 | A custom executor | Tokio's scheduler is cheap and proven. Only the wait primitive needed replacing |
 
+### 4.1 The entry-ownership model
+
+[`src/uring/Reactor.model/`](../src/uring/Reactor.model/Reactor.tla) is a
+TLA+ model of the Cancellation row above. `testing/tlc.sh` lets TLC try
+every order of building, polling and dropping ops, entering, reaping, and
+the kernel's completions. It does so for 3 ops, one of them multishot, on
+2 slab keys, so that keys are reused.
+
+| Checked |
+|---------|
+| an entry is freed only on its terminal CQE |
+| dropping a future before that orphans its entry and does not free it |
+| no entry is freed twice: a future removes only its own |
+| no entry leaks: each has a live future, or is an orphan whose terminal CQE is not reaped yet. And each live future has its entry |
+| a CQE never finds another op's entry at its key |
+| nor does an `ASYNC_CANCEL` find another op |
+| an orphaned entry is freed in the end, or `Reactor`'s drop gives up and leaks it (2 ops only) |
+
+The cancel row is not obvious. An op can complete just before it is
+dropped. Its cancel is then still queued when the entry is freed, and the
+next op can get the same key. The cancel misses that op only because the
+kernel takes SQEs in order, and the new op's comes later. A flag that lets
+the kernel reorder them would break this.
+
+The model trusts the kernel to do that, to match a cancel by `user_data`,
+to end each op with exactly one CQE without `F_MORE`, and to end a
+cancelled op. The last row also assumes that the thread keeps parking.
+
+Left out: what an entry holds (it is freed with the entry), the caller's
+memory that a raw op names, wakers and parking, the fixed tables, a push
+that fails, an enter that takes only a part of the queue, and CQ overflow.
+All limits are at the top of `Reactor.tla`.
+
 ## 5. Transport contract
 
 A frontend plugs in by implementing `iotgt::harness::Transport`.
@@ -785,7 +819,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Layer | What |
 |-------|------|
 | Unit | per module (`cargo test`) |
-| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1, §5.2), and on the traces of `tests/slotq_trace.rs` (§1.1). Needs `java` and `cargo`, and `curl` for the first run. CI runs it |
+| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1, §4.1, §5.2), and on the traces of `tests/slotq_trace.rs` (§1.1). Needs `java` and `cargo`, and `curl` for the first run. CI runs it |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
 | Proofs | `scripts/verus.sh` (§11.1) |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |

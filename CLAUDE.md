@@ -85,11 +85,13 @@ server only through `CtlOps`, and the RDMA listener only through
 protocol.
 
 `src/engine/Slotq.model/` is a TLA+ model of the slot lifecycle in
-`slotq.rs`: change both together. `testing/tlc.sh` replays the traces of
-`tests/slotq_trace.rs` against it. `src/queue/Teardown.model/` models the
-send list (`slotq.rs`), the pool's `alloc_await` and `close` (`pool.rs`),
-`slot_loop` (`queue/slots.rs`) and `shutdown` (`queue/teardown.rs`):
-change these together, too.
+`slotq.rs`, and `src/uring/Reactor.model/` one of the slab entries in
+`op.rs` and `reactor.rs`: change model and code together.
+`testing/tlc.sh` replays the traces of `tests/slotq_trace.rs` against the
+first. `src/queue/Teardown.model/` models the send list (`slotq.rs`), the
+pool's `alloc_await` and `close` (`pool.rs`), `slot_loop`
+(`queue/slots.rs`) and `shutdown` (`queue/teardown.rs`): change these
+together, too.
 
 Threading (`harness`): a control thread on plain Tokio accepts, runs the
 transport's handshake, and routes the connection to a pinned queue
