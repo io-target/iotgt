@@ -18,6 +18,9 @@ use std::task::{Poll, Waker};
 
 use crate::engine::buf::AlignedBuf;
 
+#[cfg(feature = "verify")]
+mod proof;
+
 /// Allocation granule and minimum segment size.
 pub const PAGE: usize = 4096;
 
@@ -246,6 +249,9 @@ impl SlotData {
 
     /// Copy `src` into the buffer at logical offset `off`, crossing
     /// segment boundaries as needed.
+    ///
+    /// What fits is copied. If the range goes past the end of the buffer, a
+    /// debug build then panics, and a release build drops the rest.
     pub fn write_at(&mut self, off: usize, mut src: &[u8]) {
         let segs = self.segs();
         let mut left = Left {
@@ -265,6 +271,9 @@ impl SlotData {
 
     /// Invoke `f` with each contiguous sub-slice of the logical range
     /// `[off, off+len)`, in order.
+    ///
+    /// What is inside the buffer is visited. If the range goes past the end,
+    /// a debug build then panics, and a release build skips the rest.
     pub fn for_each_seg(&self, off: usize, len: usize, mut f: impl FnMut(&[u8])) {
         let segs = self.segs();
         let mut left = Left { seg: 0, off, len };
@@ -288,8 +297,10 @@ struct Left {
 /// The next contiguous piece of `left`, as (segment index, offset in that
 /// segment, length), taken off the front of `left`. `None` when no byte of
 /// `left` lies in `segs`: then `left.len` counts the bytes past the end.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(piece => ensures proof::next(segs, *vstd::prelude::old(left), piece, *final(left))))]
 #[inline]
 fn next_piece(segs: &[Seg], left: &mut Left) -> Option<(usize, usize, usize)> {
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(invariant proof::skipped(segs, *vstd::prelude::old(left), *left), decreases proof::to_skip(segs, *left)))]
     while left.len > 0 && left.seg < segs.len() {
         let seg_len = segs[left.seg].len;
         if left.off >= seg_len {
