@@ -468,6 +468,23 @@ memory that a raw op names, wakers and parking, the fixed tables, a push
 that fails, an enter that takes only a part of the queue, and CQ overflow.
 All limits are at the top of `Reactor.tla`.
 
+**Replay.** `testing/tlc.sh` also runs `tests/uring_drop_stress.rs`. Its
+tests record each op they build, poll and drop, and every wait. TLC must
+find a run of the model that shows the same (`ReactorTrace.tla`), and none
+once the recording is falsified (`trace/*.cfg`).
+
+| A test sees | It cannot see without a change of the reactor |
+|---|---|
+| an op's slab key, and what a poll returned | an entry's `terminated` and `orphaned` flags |
+| how many entries the slab has | which entry a reap freed |
+| how many SQEs were pushed and CQEs reaped, and how often the thread waited | single CQEs and their flags, and when the kernel took an SQE |
+| | what `Reactor`'s drop does |
+
+TLC searches for the hidden steps that fit. Their number grows with the
+factorial of the entries freed in one wait. So the drop of 1000 ops is not
+replayed, but the same test with 4 is. What `Reactor`'s drop does is only
+in the model.
+
 ## 5. Transport contract
 
 A frontend plugs in by implementing `iotgt::harness::Transport`.
@@ -822,7 +839,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Layer | What |
 |-------|------|
 | Unit | per module (`cargo test`) |
-| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1, §4.1, §5.2), and on the traces of `tests/slotq_trace.rs` (§1.1). Needs `java` and `cargo`, and `curl` for the first run. CI runs it |
+| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1, §4.1, §5.2), on the traces of `tests/slotq_trace.rs` (§1.1), and on those of `tests/uring_drop_stress.rs` (§4.1). Needs `java`, `cargo` and io_uring, and `curl` for the first run. CI runs it |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
 | Proofs | `scripts/verus.sh` and `scripts/verus.sh rdma` (§11.1) |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
