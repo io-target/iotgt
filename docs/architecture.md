@@ -725,7 +725,7 @@ Controlled by `TargetConfig::pin_threads`.
 | Layer | What |
 |-------|------|
 | Unit | per module (`cargo test`) |
-| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1). Needs `java`, and `curl` for the first run |
+| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1). Needs `java`, and `curl` for the first run. CI runs it |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
 | Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
 | Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/stream_sender_fallback.rs`, `tests/backend_file_backend.rs`, `tests/backend_fd_reuse.rs` |

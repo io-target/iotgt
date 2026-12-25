@@ -143,7 +143,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
 
-  # (e) The crate stays publishable: packaging plus the verification build
+  # (e) The TLA+ models beside the code, and that each property can fail.
+  models:
+    name: TLA+ models
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The runner image has a JDK.
+      - run: java -version
+      - run: testing/tlc.sh
+
+  # (f) The crate stays publishable: packaging plus the verification build
   # of the packaged crate (default features, so rdma-core is needed). A
   # dry run only; nothing is uploaded.
   publish-dry-run:
