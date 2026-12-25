@@ -20,6 +20,9 @@
 
 use crate::engine::pool::Seg;
 
+#[cfg(feature = "verify")]
+mod proof;
+
 /// A contiguous LBA range (discard / write-zeroes).
 #[derive(Debug, Clone, Copy)]
 #[allow(missing_docs)]
@@ -231,6 +234,7 @@ pub trait Backend: Send + Sync + 'static {
 
 /// Whether the `nlb` blocks from `slba` on end within a device of
 /// `nr_blocks`.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(fits => ensures fits == proof::in_device(slba, nlb, nr_blocks)))]
 fn range_fits(slba: u64, nlb: u64, nr_blocks: u64) -> bool {
     match slba.checked_add(nlb) {
         Some(end) => end <= nr_blocks,
