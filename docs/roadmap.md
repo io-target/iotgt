@@ -27,7 +27,7 @@ ceph-osd style consumer is a possible next user; it would reuse mainly
 
 | Item | Status |
 |------|--------|
-| CI (fmt, clippy, MSRV, `iotgt` without rdma-core, tests, TLA+ models, `cargo publish --dry-run`) | done: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (six jobs) |
+| CI (fmt, clippy, MSRV, `iotgt` without rdma-core, tests, TLA+ models, `cargo publish --dry-run`, Verus proofs) | done: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (seven jobs) |
 | Prometheus text endpoint on the control socket (reuse the per-thread stats JSON) | open |
 
 ## 3. Library API before the next frontend

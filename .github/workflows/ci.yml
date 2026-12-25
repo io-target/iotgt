@@ -63,6 +63,7 @@ jobs:
           toolchain: "1.88"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --all-targets
+      - run: cargo check --no-default-features --features verify
 
   # (c) The library without its `rdma` feature: no rdma-core headers or
   # libclang are installed here on purpose, so a build that still pulls in
@@ -83,15 +84,16 @@ jobs:
           cargo check --no-default-features --features control
           cargo check --no-default-features --features harness
           cargo check --no-default-features --features test-helpers
+          cargo check --no-default-features --features verify
       - run: cargo test --no-default-features --features control,harness
       # The tree goes into a variable first: a failing `cargo tree` then
       # fails the step, where `! cargo tree | grep` would pass on empty
       # output.
-      - name: no RDMA crate in the rdma-free dependency tree
+      - name: no RDMA crate and no vstd in the rdma-free dependency tree
         run: |
           tree="$(cargo tree --no-default-features --features control,harness)"
-          if grep 'sideway\|rdma-mummy-sys' <<<"$tree"; then
-            echo "cargo tree reaches an RDMA crate" >&2
+          if grep 'sideway\|rdma-mummy-sys\|vstd' <<<"$tree"; then
+            echo "cargo tree reaches an RDMA crate or the library of Verus" >&2
             exit 1
           fi
 
@@ -168,3 +170,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo publish --dry-run
+
+  # (g) The Verus proofs and the trust gate, with default features off: no
+  # rdma-core. scripts/verus.env names the release.
+  verus:
+    name: Verus proofs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install Verus and its Rust
+        run: |
+          . scripts/verus.env
+          rustup toolchain install "$VERUS_RUST" --profile minimal
+          curl -sSfL -o "$RUNNER_TEMP/verus.zip" "https://github.com/verus-lang/verus/releases/download/release/$VERUS/verus-$VERUS-x86-linux.zip"
+          echo "$VERUS_SHA256  $RUNNER_TEMP/verus.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/verus-x86-linux" >> "$GITHUB_PATH"
+      - run: scripts/verus.sh
