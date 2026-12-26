@@ -19,6 +19,13 @@ pub struct AlignedBuf {
 
 impl AlignedBuf {
     /// Allocate `len` zeroed bytes (rounded up to the alignment).
+    // TRUSTED: Verus does not read this body. The allocator gives a region
+    // of the size and alignment of the layout, zeroed, or null, and null
+    // panics here, as does a size that no layout can have. So the buffer is
+    // `len` rounded up to `BUF_ALIGN` bytes, at least one page, and valid
+    // until the drop. This leaves out a `len` in the last page below
+    // `usize::MAX`, which rounding up overflows.
+    // `zeroed_is_aligned_and_rounds_up` runs it.
     pub fn zeroed(len: usize) -> AlignedBuf {
         let size = len.next_multiple_of(BUF_ALIGN).max(BUF_ALIGN);
         let layout = Layout::from_size_align(size, BUF_ALIGN).expect("valid layout");

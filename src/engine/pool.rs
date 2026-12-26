@@ -549,6 +549,11 @@ impl BufPool {
         self.free_pages.get()
     }
 
+    // TRUSTED: Verus does not read this body, one pointer addition. It gives
+    // the address `page * PAGE` bytes into the arena, so runs that share no
+    // page share no byte. The arena holds that page: `new` asked
+    // `AlignedBuf::zeroed` for `npages` pages, and the runs stay below that.
+    // `page_ptr_is_the_page_of_the_arena` runs it.
     fn page_ptr(&self, page: u32) -> *mut u8 {
         // SAFETY: `page < npages`; the result stays within the slab.
         unsafe { self.base.as_ptr().cast_mut().add(page as usize * PAGE) }
