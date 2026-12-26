@@ -863,7 +863,7 @@ on `vstd`, the library of Verus.
 | Proven | Contract |
 |--------|----------|
 | `range_fits` in `engine/backend.rs`, the check behind `Backend::check_range` | true exactly when `slba + nlb <= nr_blocks`, as a sum that cannot wrap. No overflow, no panic |
-| `insert_run` in `engine/pool.rs`, which puts a freed run back into the pool's free list | for a list that holds the run-list invariant and a run that shares no page with it: the new list is the old one with the run in its sorted place, made one run with each neighbour it touches. No overflow, no panic |
+| `insert_run` in `engine/pool.rs`, which puts a freed run back into the pool's free list | for a list that holds the run-list invariant and a run that shares no page with it: the new list is the old one with the run in its sorted place, made one run with each neighbour it touches. So the invariant holds again, the free pages are the old ones plus the pages of the run, and the total of the runs went up by them. No overflow, no panic |
 | `first_fit` in `engine/pool.rs` | the index of the first run with `pages` pages or more; `None` exactly when no run has them |
 | `take_run` in `engine/pool.rs`, a lease in one piece and the send arena | the front of the first run that fits, as a take (below). `None` exactly when no run fits, and then the list is unchanged. No overflow, no panic |
 | `take_scattered` in `engine/pool.rs`, a lease in several pieces | 1 to `MAX_SEGS` runs from the front of the list, the last one maybe in part, as a take (below). `None` exactly when the first `MAX_SEGS` runs have too few pages, and then the list is unchanged. No overflow, no index out of bounds, no panic |
@@ -877,10 +877,7 @@ on `vstd`, the library of Verus.
 The **run-list invariant** is `run_list` in `engine/pool/proof.rs`: no run
 is empty or reaches past the pool, and each ends before the next one
 starts, with at least one page between them. So the runs are sorted, do not
-overlap, and do not touch. Later proofs about the pool are to use this
-definition. `lemma_insert_run` goes from the contract of `insert_run` to
-what a pool needs: the invariant holds again, and the free pages are the old
-ones plus the pages of the run.
+overlap, and do not touch.
 
 A **take** is `taken` in the same file, for a request of at least one page
 and a list that holds the invariant:
@@ -892,7 +889,9 @@ and a list that holds the invariant:
 - the invariant holds again.
 
 So a lease shares no page with any lease still held, nor with the send arena,
-which is a take that never comes back.
+which is a take that never comes back. Proof tests show this for every list,
+and that the free pages and the total are what they were before a take once
+all its runs went through `insert_run`.
 
 Not proven: that `check_range` turns `false` into `OutOfRange` (one `if`;
 Verus cannot read the trait), that a backend calls it, and a backend's own

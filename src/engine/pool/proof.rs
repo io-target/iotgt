@@ -1,9 +1,9 @@
 //! What Verus proves about the pool: about [`next_piece`](super::next_piece),
 //! the segment walk behind `SlotData::write_at` and `SlotData::for_each_seg`;
-//! and about the free-run list, the invariant [`run_list`] and that
-//! [`insert_run`](super::insert_run) keeps it (its contract and
-//! [`lemma_insert_run`] together). Only the feature `verify` compiles this
-//! file; `scripts/verus.sh` runs the proofs.
+//! and about the free-run list, with its invariant [`run_list`]: what
+//! [`take_run`](super::take_run) and [`take_scattered`](super::take_scattered)
+//! take from it and [`insert_run`](super::insert_run) gives back. Only the
+//! feature `verify` compiles this file; `scripts/verus.sh` runs the proofs.
 #![allow(dead_code, reason = "only Verus reads the proof tests")]
 
 use super::{Left, MAX_SEGS, Run, Seg, next_piece};
@@ -403,29 +403,9 @@ pub(super) open spec fn inserted_at(runs: Seq<Run>, run: Run, pos: int) -> Seq<R
 
 /// What `insert_run` leaves: `run` went in where the starts stay sorted,
 /// and was made one run with each neighbor that it touches.
-/// [`lemma_insert_run`] says what that means for the invariant and for the
-/// free pages.
+/// [`released`] says what that means for the invariant and for the free pages.
 pub(super) open spec fn inserted(old: Vec<Run>, run: Run, new: Vec<Run>) -> bool {
     exists|pos: int| #[trigger] split(old@, run.start, pos) && new@ =~= inserted_at(old@, run, pos)
-}
-
-/// `insert_run` keeps the invariant, for a pool of any size that holds the
-/// list and the run, and the free pages are the old ones plus the pages of
-/// the run.
-pub(super) proof fn lemma_insert_run(old: Vec<Run>, run: Run, new: Vec<Run>, npages: int)
-    requires
-        can_insert(old, run),
-        inserted(old, run, new),
-        run_list(old@, npages),
-        end(run) <= npages <= u32::MAX,
-    ensures
-        run_list(new@, npages),
-        free_pages(new@) == free_pages(old@).union(pages_of(run)),
-{
-    let pos = choose|pos: int| #[trigger]
-        split(old@, run.start, pos) && new@ =~= inserted_at(old@, run, pos);
-    lemma_inserted_at(old@, run, pos, npages);
-    assert(free_pages(new@) =~= free_pages(old@).union(pages_of(run)));
 }
 
 /// `run_list` before the merges: neighbors may still touch.
@@ -626,6 +606,46 @@ proof fn lemma_merge_next(s: Seq<Run>, i: int, n: int)
         let k = if j <= i { j } else { j - 1 };
         assert(in_run(m[k], p));
     }
+}
+
+/// An insertion adds the pages of the run to the total.
+proof fn lemma_inserted_total(old: Seq<Run>, run: Run, pos: int, n: int)
+    requires
+        run_list(old, n),
+        n <= u32::MAX,
+        run.len > 0,
+        end(run) <= n,
+        forall|i: int| 0 <= i < old.len() ==> apart(#[trigger] old[i], run),
+        split(old, run.start, pos),
+    ensures
+        total(inserted_at(old, run, pos)) == total(old) + run.len,
+{
+    let s1 = old.insert(pos, run);
+    let s2 = merge_next(s1, pos);
+    lemma_insert_chain(old, run, pos, n);
+    lemma_total_insert(old, pos, run);
+    if touch(s1, pos) {
+        lemma_merge_next(s1, pos, n);
+        lemma_merge_total(s1, pos, n);
+    }
+    if touch(s2, pos - 1) {
+        lemma_merge_total(s2, pos - 1, n);
+    }
+}
+
+/// A merge keeps the number of pages.
+proof fn lemma_merge_total(s: Seq<Run>, i: int, n: int)
+    requires
+        chain(s, n),
+        n <= u32::MAX,
+        touch(s, i),
+    ensures
+        total(merge_next(s, i)) == total(s),
+{
+    let merged = Run { start: s[i].start, len: (s[i].len + s[i + 1].len) as u32 };
+    assert(s[i].len + s[i + 1].len == end(s[i + 1]) - s[i].start);
+    lemma_total_update(s, i, merged);
+    lemma_total_remove(s.update(i, merged), i + 1);
 }
 
 /// A merge makes no two runs touch that did not touch before.
@@ -856,6 +876,18 @@ pub(super) open spec fn carving(old: Vec<Run>, pages: u32, free: Vec<Run>, runs:
     }
 }
 
+/// What `insert_run` promises: `inserted`, and with it that the run is back.
+pub(super) open spec fn released(old: Vec<Run>, run: Run, new: Vec<Run>) -> bool {
+    &&& inserted(old, run, new)
+    // The free pages are the old ones and those of the run: giving back
+    // what a take took restores the free pages.
+    &&& free_pages(new@) == free_pages(old@).union(pages_of(run))
+    // The total went up by the pages of the run.
+    &&& total(new@) == total(old@) + run.len
+    // The invariant holds again, for a pool of any size that held both.
+    &&& forall|n: int| run_list(old@, n) && end(run) <= n <= u32::MAX ==> #[trigger] run_list(new@, n)
+}
+
 proof fn lemma_total_update(s: Seq<Run>, i: int, r: Run)
     requires
         0 <= i < s.len(),
@@ -883,6 +915,21 @@ proof fn lemma_total_remove(s: Seq<Run>, i: int)
     } else {
         assert(s.remove(i).drop_last() =~= s.drop_last().remove(i));
         lemma_total_remove(s.drop_last(), i);
+    }
+}
+
+proof fn lemma_total_insert(s: Seq<Run>, i: int, r: Run)
+    requires
+        0 <= i <= s.len(),
+    ensures
+        total(s.insert(i, r)) == total(s) + r.len,
+    decreases s.len(),
+{
+    if i == s.len() {
+        assert(s.insert(i, r).drop_last() =~= s);
+    } else {
+        assert(s.insert(i, r).drop_last() =~= s.drop_last().insert(i, r));
+        lemma_total_insert(s.drop_last(), i, r);
     }
 }
 
@@ -1238,6 +1285,24 @@ proof fn lemma_scattered_pages(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, 
     assert(free_pages(new) =~= free_pages(o).difference(free_pages(lease)));
 }
 
+/// Every insertion of `insert_run` gives the run back as `released` says.
+pub(super) proof fn lemma_release(old: &Vec<Run>, run: Run)
+    requires
+        can_insert(*old, run),
+    ensures
+        forall|new: Vec<Run>| inserted(*old, run, new) ==> #[trigger] released(*old, run, new),
+{
+    assert forall|new: Vec<Run>| inserted(*old, run, new) implies #[trigger] released(*old, run, new) by {
+        let pos = choose|pos: int| #[trigger] split(old@, run.start, pos) && new@ =~= inserted_at(old@, run, pos);
+        lemma_inserted_at(old@, run, pos, u32::MAX as int);
+        lemma_inserted_total(old@, run, pos, u32::MAX as int);
+        assert(free_pages(new@) =~= free_pages(old@).union(pages_of(run)));
+        assert forall|n: int| run_list(old@, n) && end(run) <= n <= u32::MAX implies #[trigger] run_list(new@, n) by {
+            lemma_inserted_at(old@, run, pos, n);
+        }
+    }
+}
+
 // The proof tests. Verus derives each answer from the contract alone. Each
 // has a twin `refute_*` with a wrong answer, which Verus must reject.
 
@@ -1309,7 +1374,6 @@ fn keeps_the_invariant_and_adds_the_pages() {
     let run = Run { start: 4, len: 2 };
     super::insert_run(&mut free, run);
     proof {
-        lemma_insert_run(old, run, free, 16);
         assert(run_list(free@, 16));
         assert(free_pages(free@).contains(5) && !free_pages(free@).contains(3));
     }
@@ -1323,7 +1387,6 @@ fn refute_keeps_the_invariant_and_adds_the_pages() {
     let run = Run { start: 4, len: 2 };
     super::insert_run(&mut free, run);
     proof {
-        lemma_insert_run(old, run, free, 16);
         assert(free_pages(free@).contains(3));
     }
 }
@@ -1454,6 +1517,313 @@ fn refute_a_lease_has_at_most_max_segs_runs(free: Vec<Run>, pages: u32)
     if let Some((_runs, n)) = super::take_scattered(&mut free, pages) {
         runtime_assert(n < MAX_SEGS);
     }
+}
+
+/// A loop of the shape of the one in `BufPool::free_segs`, for every list
+/// and lease: it gives the runs of the lease back one by one. The free
+/// pages are then the old ones and those of the lease, and the total went
+/// up by the pages of the lease.
+fn give_back(free: &mut Vec<Run>, runs: &[Run; MAX_SEGS], n: usize)
+    requires
+        run_list(old(free)@, u32::MAX as int),
+        old(free)@.len() + n < usize::MAX,
+        n <= MAX_SEGS,
+        forall|k: int| 0 <= k < n ==> (#[trigger] runs@[k]).len > 0 && end(runs@[k]) <= u32::MAX,
+        all_apart(runs@.take(n as int)),
+        free_pages(runs@.take(n as int)).disjoint(free_pages(old(free)@)),
+    ensures
+        run_list(final(free)@, u32::MAX as int),
+        free_pages(final(free)@) == free_pages(old(free)@).union(free_pages(runs@.take(n as int))),
+        total(final(free)@) == total(old(free)@) + total(runs@.take(n as int)),
+{
+    let ghost lease = runs@.take(n as int);
+    assert(lease.take(0) =~= Seq::<Run>::empty());
+    assert(free_pages(free@) =~= free_pages(old(free)@).union(free_pages(lease.take(0))));
+    for i in 0..n
+        invariant
+            n <= MAX_SEGS,
+            lease == runs@.take(n as int),
+            run_list(free@, u32::MAX as int),
+            free@.len() <= old(free)@.len() + i,
+            old(free)@.len() + n < usize::MAX,
+            forall|k: int| 0 <= k < n ==> (#[trigger] lease[k]).len > 0 && end(lease[k]) <= u32::MAX,
+            all_apart(lease),
+            free_pages(lease).disjoint(free_pages(old(free)@)),
+            free_pages(free@) == free_pages(old(free)@).union(free_pages(lease.take(i as int))),
+            total(free@) == total(old(free)@) + total(lease.take(i as int)),
+    {
+        let run = runs[i];
+        proof {
+            assert(run == lease[i as int]);
+            assert forall|p: int| #[trigger] in_run(run, p) implies !has_page(free@, p) by {
+                assert(free_pages(lease).contains(p));
+                if has_page(lease.take(i as int), p) {
+                    let k = choose|k: int| 0 <= k < i && in_run(#[trigger] lease.take(i as int)[k], p);
+                    assert(apart(lease[k], lease[i as int]));
+                }
+                assert(!free_pages(free@).contains(p));
+            }
+            lemma_disjoint_apart(free@, run);
+        }
+        super::insert_run(free, run);
+        proof {
+            let part = lease.take(i as int);
+            let more = lease.take(i + 1);
+            assert(more.drop_last() =~= part);
+            assert forall|p: int| has_page(more, p) <==> has_page(part, p) || in_run(run, p) by {
+                if has_page(more, p) {
+                    let k = choose|k: int| 0 <= k < more.len() && in_run(#[trigger] more[k], p);
+                    if k < i {
+                        assert(in_run(part[k], p));
+                    }
+                }
+                if has_page(part, p) {
+                    let k = choose|k: int| 0 <= k < part.len() && in_run(#[trigger] part[k], p);
+                    assert(in_run(more[k], p));
+                }
+                if in_run(run, p) {
+                    assert(in_run(more[i as int], p));
+                }
+            }
+            assert(free_pages(free@) =~= free_pages(old(free)@).union(free_pages(more)));
+        }
+    }
+    assert(lease.take(n as int) =~= lease);
+}
+
+fn a_lease_given_back_restores_the_free_pages(free: Vec<Run>, pages: u32)
+    requires
+        can_take(free, pages),
+        free@.len() + MAX_SEGS < usize::MAX,
+{
+    let mut free = free;
+    let ghost old = free@;
+    if let Some((runs, n)) = super::take_scattered(&mut free, pages) {
+        proof {
+            lemma_lease_fits(old, runs@.take(n as int));
+            assert(free_pages(runs@.take(n as int)).disjoint(free_pages(free@)));
+            assert(n < 2 || free@.len() < old.len());
+        }
+        give_back(&mut free, &runs, n);
+        proof {
+            assert(free_pages(free@) =~= free_pages(old));
+            assert(total(free@) == total(old));
+        }
+    }
+}
+
+/// The same for a lease in one piece.
+fn give_one_back(free: &mut Vec<Run>, start: u32, pages: u32)
+    requires
+        run_list(old(free)@, u32::MAX as int),
+        old(free)@.len() < usize::MAX,
+        pages > 0,
+        start + pages <= u32::MAX,
+        free_pages(one(start, pages)).disjoint(free_pages(old(free)@)),
+    ensures
+        run_list(final(free)@, u32::MAX as int),
+        free_pages(final(free)@) == free_pages(old(free)@).union(free_pages(one(start, pages))),
+        total(final(free)@) == total(old(free)@) + pages,
+{
+    proof {
+        lemma_one(start, pages);
+        lemma_one_apart(free@, start, pages);
+        assert(free_pages(one(start, pages)) =~= pages_of(Run { start, len: pages }));
+    }
+    super::insert_run(free, Run { start, len: pages });
+}
+
+fn a_run_given_back_restores_the_free_pages(free: Vec<Run>, pages: u32)
+    requires
+        can_take(free, pages),
+        free@.len() < usize::MAX,
+{
+    let mut free = free;
+    let ghost old = free@;
+    if let Some(start) = super::take_run(&mut free, pages) {
+        proof {
+            lemma_lease_fits(old, one(start, pages));
+            assert(one(start, pages)[0].len == pages);
+        }
+        give_one_back(&mut free, start, pages);
+        proof {
+            assert(free_pages(free@) =~= free_pages(old));
+            assert(total(free@) == total(old));
+        }
+    }
+}
+
+#[cfg(pdd_refute)]
+fn refute_a_run_given_back_restores_the_free_pages(free: Vec<Run>, pages: u32)
+    requires
+        can_take(free, pages),
+        free@.len() < usize::MAX,
+{
+    let mut free = free;
+    let ghost old = free@;
+    if let Some(start) = super::take_run(&mut free, pages) {
+        proof {
+            lemma_lease_fits(old, one(start, pages));
+            assert(one(start, pages)[0].len == pages);
+        }
+        give_one_back(&mut free, start, pages);
+        assert(total(free@) + pages == total(old));
+    }
+}
+
+#[cfg(pdd_refute)]
+fn refute_a_lease_given_back_restores_the_free_pages(free: Vec<Run>, pages: u32)
+    requires
+        can_take(free, pages),
+        free@.len() + MAX_SEGS < usize::MAX,
+{
+    let mut free = free;
+    let ghost old = free@;
+    if let Some((runs, n)) = super::take_scattered(&mut free, pages) {
+        proof {
+            lemma_lease_fits(old, runs@.take(n as int));
+            assert(free_pages(runs@.take(n as int)).disjoint(free_pages(free@)));
+            assert(n < 2 || free@.len() < old.len());
+        }
+        give_back(&mut free, &runs, n);
+        proof {
+            assert(total(free@) + pages == total(old));
+        }
+    }
+}
+
+/// A run that shares no page with a list is apart from each of its runs.
+proof fn lemma_disjoint_apart(runs: Seq<Run>, run: Run)
+    requires
+        run.len > 0,
+        forall|i: int| 0 <= i < runs.len() ==> (#[trigger] runs[i]).len > 0,
+        forall|p: int| #[trigger] in_run(run, p) ==> !has_page(runs, p),
+    ensures
+        forall|i: int| 0 <= i < runs.len() ==> apart(#[trigger] runs[i], run),
+{
+    assert forall|i: int| 0 <= i < runs.len() implies apart(#[trigger] runs[i], run) by {
+        if !apart(runs[i], run) {
+            let p = if runs[i].start >= run.start { runs[i].start as int } else { run.start as int };
+            assert(in_run(runs[i], p) && in_run(run, p));
+        }
+    }
+}
+
+/// The same for a lease in one piece.
+proof fn lemma_one_apart(runs: Seq<Run>, start: u32, pages: u32)
+    requires
+        pages > 0,
+        forall|i: int| 0 <= i < runs.len() ==> (#[trigger] runs[i]).len > 0,
+        free_pages(one(start, pages)).disjoint(free_pages(runs)),
+    ensures
+        forall|i: int| 0 <= i < runs.len() ==> apart(#[trigger] runs[i], Run { start, len: pages }),
+{
+    let run = Run { start, len: pages };
+    lemma_one(start, pages);
+    assert forall|p: int| #[trigger] in_run(run, p) implies !has_page(runs, p) by {
+        assert(free_pages(one(start, pages)).contains(p));
+        assert(!free_pages(runs).contains(p));
+    }
+    lemma_disjoint_apart(runs, run);
+}
+
+/// A run of a lease that came out of a list ends where the list may end.
+proof fn lemma_lease_fits(old: Seq<Run>, lease: Seq<Run>)
+    requires
+        run_list(old, u32::MAX as int),
+        forall|k: int| 0 <= k < lease.len() ==> (#[trigger] lease[k]).len > 0,
+        free_pages(lease).subset_of(free_pages(old)),
+    ensures
+        forall|k: int| 0 <= k < lease.len() ==> end(#[trigger] lease[k]) <= u32::MAX,
+{
+    assert forall|k: int| 0 <= k < lease.len() implies end(#[trigger] lease[k]) <= u32::MAX by {
+        let p = end(lease[k]) - 1;
+        assert(in_run(lease[k], p));
+        assert(free_pages(lease).contains(p));
+        assert(free_pages(old).contains(p));
+    }
+}
+
+// A second lease shares no page with the first, and none with a region
+// taken before both, like the send arena.
+#[allow(unused_variables, reason = "only the proof reads the leases")]
+fn leases_and_the_send_arena_share_no_page(free: Vec<Run>, arena: u32, a: u32, b: u32)
+    requires
+        can_take(free, arena),
+        a > 0,
+        b > 0,
+{
+    let mut free = free;
+    let Some(at) = super::take_run(&mut free, arena) else { return };
+    let ghost kept = free_pages(one(at, arena));
+    let Some(start) = super::take_run(&mut free, a) else { return };
+    let ghost first = free_pages(one(start, a));
+    if let Some((runs, n)) = super::take_scattered(&mut free, b) {
+        let ghost second = free_pages(runs@.take(n as int));
+        assert(first.disjoint(kept) && second.disjoint(kept) && second.disjoint(first));
+    }
+}
+
+#[cfg(pdd_refute)]
+#[allow(unused_variables, reason = "only the proof reads the leases")]
+fn refute_leases_and_the_send_arena_share_no_page(free: Vec<Run>, arena: u32, a: u32, b: u32)
+    requires
+        can_take(free, arena),
+        a > 0,
+        b > 0,
+{
+    let mut free = free;
+    let Some(at) = super::take_run(&mut free, arena) else { return };
+    let ghost kept = free_pages(one(at, arena));
+    let Some(start) = super::take_run(&mut free, a) else { return };
+    if let Some((runs, n)) = super::take_scattered(&mut free, b) {
+        assert(!free_pages(runs@.take(n as int)).disjoint(kept));
+    }
+}
+
+// The region stays out of reach after a lease came back.
+#[allow(unused_variables, reason = "only the proof reads the leases")]
+fn the_send_arena_stays_reserved_after_a_release(free: Vec<Run>, arena: u32, a: u32, b: u32)
+    requires
+        can_take(free, arena),
+        a > 0,
+        b > 0,
+        free@.len() < usize::MAX,
+{
+    let mut free = free;
+    let Some(at) = super::take_run(&mut free, arena) else { return };
+    let ghost kept = free_pages(one(at, arena));
+    let ghost before = free@;
+    let Some(start) = super::take_run(&mut free, a) else { return };
+    proof {
+        lemma_lease_fits(before, one(start, a));
+        assert(one(start, a)[0].len == a);
+    }
+    give_one_back(&mut free, start, a);
+    assert(free_pages(free@) =~= free_pages(before));
+    if let Some((runs, n)) = super::take_scattered(&mut free, b) {
+        assert(free_pages(runs@.take(n as int)).disjoint(kept));
+    }
+}
+
+#[cfg(pdd_refute)]
+#[allow(unused_variables, reason = "only the proof reads the leases")]
+fn refute_the_send_arena_stays_reserved_after_a_release(free: Vec<Run>, arena: u32, a: u32)
+    requires
+        can_take(free, arena),
+        a > 0,
+        free@.len() < usize::MAX,
+{
+    let mut free = free;
+    let Some(at) = super::take_run(&mut free, arena) else { return };
+    let ghost before = free@;
+    let Some(start) = super::take_run(&mut free, a) else { return };
+    proof {
+        lemma_lease_fits(before, one(start, a));
+        assert(one(start, a)[0].len == a);
+    }
+    give_one_back(&mut free, start, a);
+    assert(has_page(free@, at as int));
 }
 
 fn the_total_goes_down_by_the_lease(free: Vec<Run>, pages: u32)
