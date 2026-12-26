@@ -929,7 +929,11 @@ is, that `Reverse<usize>` has a total order (`sort_by_key` asks for one), and
 that `usize::from(bool)` gives 0 or 1. It adds one in `engine/pool/proof.rs`:
 what std documents for `binary_search_by_key` on a sorted slice. It also adds
 three declarations, marked `// TRUSTED:` in the same file: they show Verus the
-fields of `Seg`, `Left` and `Run`, and assume nothing about the values. The
+fields of `Seg`, `Left` and `Run`, and assume nothing about the values. Two
+functions are trusted without a Verus declaration, because no proof calls
+them; a `// TRUSTED:` comment at each says why, and a unit test runs it:
+`AlignedBuf::zeroed` gives a valid region of the length asked for, rounded up
+to 4 KiB, and `BufPool::page_ptr` the address of a page in it. The
 contract of `insert_run` also asks for a list of fewer than `usize::MAX` runs,
 which every `Vec` of runs has.
 
