@@ -363,9 +363,22 @@ impl std::fmt::Debug for BufPool {
     }
 }
 
+/// The first page of `run`.
+fn start_of(run: &Run) -> u32 {
+    run.start
+}
+
+/// The index of the first run in `free`, sorted by start, that starts at
+/// `start` or later.
+fn first_from(free: &[Run], start: u32) -> usize {
+    match free.binary_search_by_key(&start, start_of) {
+        Ok(pos) | Err(pos) => pos,
+    }
+}
+
 /// Insert `run` into the sorted free list, coalescing with neighbors.
 fn insert_run(free: &mut Vec<Run>, run: Run) {
-    let pos = free.partition_point(|r| r.start < run.start);
+    let pos = first_from(free, run.start);
     free.insert(pos, run);
     // Merge with the following run, then the preceding one.
     if pos + 1 < free.len() && free[pos].start + free[pos].len == free[pos + 1].start {
@@ -711,6 +724,17 @@ mod tests {
         assert_eq!(p.free_pages(), 1024);
         let p2 = BufPool::new(100);
         assert_eq!(p2.capacity_pages(), 1);
+    }
+
+    #[test]
+    fn first_from_is_the_first_run_at_or_after() {
+        let free = [Run { start: 2, len: 1 }, Run { start: 6, len: 2 }];
+        assert_eq!(first_from(&free, 0), 0);
+        assert_eq!(first_from(&free, 2), 0);
+        assert_eq!(first_from(&free, 3), 1);
+        assert_eq!(first_from(&free, 6), 1);
+        assert_eq!(first_from(&free, 9), 2);
+        assert_eq!(first_from(&[], 4), 0);
     }
 
     #[test]
