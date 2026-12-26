@@ -6,7 +6,7 @@
 //! file; `scripts/verus.sh` runs the proofs.
 #![allow(dead_code, reason = "only Verus reads the proof tests")]
 
-use super::{Left, Run, Seg, next_piece};
+use super::{Left, MAX_SEGS, Run, Seg, next_piece};
 use vstd::pervasive::runtime_assert;
 use vstd::prelude::*;
 
@@ -757,6 +757,105 @@ pub(super) open spec fn took_run(old: Vec<Run>, pages: u32, start: Option<u32>, 
     }
 }
 
+/// The pages in the first `k` runs. Opaque: the loops of `take_scattered`
+/// need only what `sums` says of it.
+#[verifier::opaque]
+pub(super) open spec fn prefix(runs: Seq<Run>, k: int) -> nat {
+    total(runs.take(k))
+}
+
+/// How the pages of the prefixes of a list add up.
+pub(super) open spec fn sums(runs: Seq<Run>) -> bool {
+    &&& prefix(runs, 0) == 0
+    &&& forall|k: int| 0 <= k < runs.len() ==> prefix(runs, k + 1) == prefix(runs, k) + (#[trigger] runs[k]).len
+    &&& forall|a: int, b: int| 0 <= a <= b <= runs.len() ==> #[trigger] prefix(runs, a) <= #[trigger] prefix(runs, b)
+}
+
+/// How many runs from the front a lease may take.
+pub(super) open spec fn reach(runs: Seq<Run>) -> int {
+    if runs.len() < MAX_SEGS {
+        runs.len() as int
+    } else {
+        MAX_SEGS as int
+    }
+}
+
+/// The first `MAX_SEGS` runs have `pages` pages.
+pub(super) open spec fn can_scatter(runs: Seq<Run>, pages: u32) -> bool {
+    prefix(runs, reach(runs)) >= pages
+}
+
+/// The first `n` of `runs` are the first `n` runs of `old`, the last one
+/// only its first pages, as many as make `pages` in all; `new` is the rest.
+pub(super) open spec fn scattered(old: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>) -> bool {
+    &&& 1 <= n <= MAX_SEGS
+    &&& n <= old.len()
+    &&& n <= runs.len()
+    &&& forall|i: int| 0 <= i < n - 1 ==> #[trigger] runs[i] == old[i]
+    &&& runs[n - 1].start == old[n - 1].start
+    &&& 0 < runs[n - 1].len <= old[n - 1].len
+    &&& prefix(old, n - 1) + runs[n - 1].len == pages
+    &&& new =~= cut(old.skip(n - 1), 0, runs[n - 1].len)
+}
+
+/// What `take_scattered` does to the list.
+pub(super) open spec fn carved(old: Vec<Run>, pages: u32, lease: Option<([Run; MAX_SEGS], usize)>, new: Vec<Run>) -> bool {
+    match lease {
+        // At most `MAX_SEGS` runs from the front.
+        Some((runs, n)) => scattered(old@, pages, runs@, n as int, new@),
+        // The first `MAX_SEGS` runs have too few pages, and nothing changed.
+        None => new@ =~= old@ && !can_scatter(old@, pages),
+    }
+}
+
+/// What `take_scattered` promises: `carved`, and with it all of `taken`.
+pub(super) open spec fn took_scattered(old: Vec<Run>, pages: u32, lease: Option<([Run; MAX_SEGS], usize)>, new: Vec<Run>) -> bool {
+    &&& carved(old, pages, lease, new)
+    &&& match lease {
+        Some((runs, n)) => taken(old@, pages, runs@.take(n as int), new@),
+        None => true,
+    }
+}
+
+/// The first loop of `take_scattered`, after `index` runs: `count` of them
+/// counted, `need` pages still missing.
+pub(super) open spec fn counting(old: Vec<Run>, pages: u32, free: Vec<Run>, index: int, count: usize, need: u32) -> bool {
+    &&& counted(old, pages, free, count, need)
+    &&& count <= index <= free@.len()
+    &&& need > 0 ==> count == index
+}
+
+/// `need` is what the first `count` runs lack of `pages`. Holds during that
+/// loop and after it.
+pub(super) open spec fn counted(old: Vec<Run>, pages: u32, free: Vec<Run>, count: usize, need: u32) -> bool {
+    &&& free == old
+    &&& sums(free@)
+    &&& count <= MAX_SEGS
+    &&& count <= free@.len()
+    &&& need == if prefix(free@, count as int) >= pages { 0 } else { pages - prefix(free@, count as int) }
+}
+
+/// It ended at the end of the list, if pages are still missing.
+pub(super) open spec fn at_end(free: Vec<Run>, count: usize, need: u32) -> bool {
+    need > 0 ==> count == free@.len()
+}
+
+/// The second loop of `take_scattered`, after `n` runs.
+pub(super) open spec fn carving(old: Vec<Run>, pages: u32, free: Vec<Run>, runs: [Run; MAX_SEGS], n: usize, need: u32) -> bool {
+    &&& can_take(old, pages)
+    &&& sums(old@)
+    &&& can_scatter(old@, pages)
+    &&& n <= old@.len()
+    &&& forall|i: int| 0 <= i < n - 1 ==> #[trigger] runs@[i] == old@[i]
+    &&& if need > 0 {
+        &&& free@ =~= old@.skip(n as int)
+        &&& prefix(old@, n as int) + need == pages
+        &&& n > 0 ==> runs@[n - 1] == old@[n - 1]
+    } else {
+        scattered(old@, pages, runs@, n as int, free@)
+    }
+}
+
 proof fn lemma_total_update(s: Seq<Run>, i: int, r: Run)
     requires
         0 <= i < s.len(),
@@ -784,6 +883,48 @@ proof fn lemma_total_remove(s: Seq<Run>, i: int)
     } else {
         assert(s.remove(i).drop_last() =~= s.drop_last().remove(i));
         lemma_total_remove(s.drop_last(), i);
+    }
+}
+
+/// The pages of a list are those of its first `k` runs and of the rest.
+proof fn lemma_total_split(s: Seq<Run>, k: int)
+    requires
+        0 <= k <= s.len(),
+    ensures
+        total(s) == prefix(s, k) + total(s.skip(k)),
+    decreases s.len(),
+{
+    reveal(prefix);
+    if k == s.len() {
+        assert(s.take(k) =~= s);
+    } else {
+        assert(s.take(k) =~= s.drop_last().take(k));
+        assert(s.skip(k).drop_last() =~= s.drop_last().skip(k));
+        lemma_total_split(s.drop_last(), k);
+    }
+}
+
+/// One run more in a prefix adds its pages.
+proof fn lemma_prefix_step(s: Seq<Run>, k: int)
+    requires
+        0 <= k < s.len(),
+    ensures
+        prefix(s, k + 1) == prefix(s, k) + s[k].len,
+{
+    reveal(prefix);
+    assert(s.take(k + 1).drop_last() =~= s.take(k));
+}
+
+proof fn lemma_prefix_grows(s: Seq<Run>, a: int, b: int)
+    requires
+        0 <= a <= b <= s.len(),
+    ensures
+        prefix(s, a) <= prefix(s, b),
+    decreases b - a,
+{
+    if a < b {
+        lemma_prefix_step(s, b - 1);
+        lemma_prefix_grows(s, a, b - 1);
     }
 }
 
@@ -925,6 +1066,176 @@ pub(super) proof fn lemma_take_run(old: &Vec<Run>, pages: u32)
             assert(free_pages(new@) =~= free_pages(old@).difference(free_pages(lease)));
         }
     }
+}
+
+/// What the loops of `take_scattered` need of the list, and that what the
+/// second one leaves is a take as `taken` says.
+pub(super) proof fn lemma_take_scattered(old: &Vec<Run>, pages: u32)
+    requires
+        can_take(*old, pages),
+    ensures
+        sums(old@),
+        forall|lease: Option<([Run; MAX_SEGS], usize)>, new: Vec<Run>|
+            carved(*old, pages, lease, new) ==> #[trigger] took_scattered(*old, pages, lease, new),
+{
+    reveal(prefix);
+    let o = old@;
+    assert(o.take(0) =~= Seq::<Run>::empty());
+    assert forall|k: int| 0 <= k < o.len() implies prefix(o, k + 1) == prefix(o, k) + (#[trigger] o[k]).len by {
+        lemma_prefix_step(o, k);
+    }
+    assert forall|a: int, b: int| 0 <= a <= b <= o.len() implies #[trigger] prefix(o, a) <= #[trigger] prefix(o, b) by {
+        lemma_prefix_grows(o, a, b);
+    }
+    assert forall|lease: Option<([Run; MAX_SEGS], usize)>, new: Vec<Run>| carved(*old, pages, lease, new) implies #[trigger] took_scattered(
+        *old,
+        pages,
+        lease,
+        new,
+    ) by {
+        if let Some((runs, n)) = lease {
+            lemma_scattered(o, pages, runs@, n as int, new@);
+        }
+    }
+}
+
+proof fn lemma_scattered(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>)
+    requires
+        run_list(o, u32::MAX as int),
+        scattered(o, pages, runs, n, new),
+    ensures
+        taken(o, pages, runs.take(n), new),
+{
+    lemma_scattered_lease(o, pages, runs, n, new);
+    lemma_scattered_rest(o, pages, runs, n, new);
+    lemma_scattered_pages(o, pages, runs, n, new);
+}
+
+/// A run of the lease lies at the start of the run of the old list at the
+/// same place.
+spec fn lies_in(o: Seq<Run>, lease: Seq<Run>) -> bool {
+    forall|k: int|
+        0 <= k < lease.len() ==> {
+            &&& (#[trigger] lease[k]).start == o[k].start
+            &&& 0 < lease[k].len <= o[k].len
+        }
+}
+
+proof fn lemma_scattered_lease(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>)
+    requires
+        run_list(o, u32::MAX as int),
+        scattered(o, pages, runs, n, new),
+    ensures
+        lies_in(o, runs.take(n)),
+        forall|k: int| 0 <= k < n ==> (#[trigger] runs.take(n)[k]).len > 0,
+        all_apart(runs.take(n)),
+        total(runs.take(n)) == pages,
+{
+    reveal(prefix);
+    let lease = runs.take(n);
+    assert forall|k: int| 0 <= k < lease.len() implies (#[trigger] lease[k]).start == o[k].start && 0 < lease[k].len
+        <= o[k].len by {
+        if k < n - 1 {
+            assert(runs[k] == o[k]);
+        }
+    }
+    assert forall|i: int, j: int| 0 <= i < j < lease.len() implies apart(#[trigger] lease[i], #[trigger] lease[j]) by {
+        assert(end(o[i]) < o[j].start);
+    }
+    assert(lease.drop_last() =~= o.take(n - 1)) by {
+        assert forall|k: int| 0 <= k < n - 1 implies lease.drop_last()[k] == o.take(n - 1)[k] by {
+            assert(runs[k] == o[k]);
+        }
+    }
+}
+
+/// The rest of a list that holds the invariant holds it too.
+proof fn lemma_skip_list(o: Seq<Run>, k: int, m: int)
+    requires
+        run_list(o, m),
+        0 <= k <= o.len(),
+    ensures
+        run_list(o.skip(k), m),
+{
+    let tail = o.skip(k);
+    assert forall|a: int| 0 <= a < tail.len() implies (#[trigger] tail[a]).len > 0 && end(tail[a]) <= m by {
+        assert(tail[a] == o[a + k]);
+    }
+    assert forall|a: int, b: int| 0 <= a < b < tail.len() implies end(#[trigger] tail[a]) < (#[trigger] tail[b]).start by {
+        assert(tail[a] == o[a + k] && tail[b] == o[b + k]);
+    }
+}
+
+proof fn lemma_scattered_rest(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>)
+    requires
+        run_list(o, u32::MAX as int),
+        scattered(o, pages, runs, n, new),
+    ensures
+        total(new) + pages == total(o),
+        forall|m: int| run_list(o, m) ==> #[trigger] run_list(new, m),
+{
+    reveal(prefix);
+    let last = runs[n - 1].len;
+    let tail = o.skip(n - 1);
+    assert(new == cut(tail, 0, last));
+    lemma_skip_list(o, n - 1, u32::MAX as int);
+    lemma_cut_total(tail, 0, last);
+    lemma_total_split(o, n - 1);
+    assert forall|m: int| run_list(o, m) implies #[trigger] run_list(new, m) by {
+        let m0 = if m <= u32::MAX { m } else { u32::MAX as int };
+        lemma_skip_list(o, n - 1, m0);
+        lemma_cut_list(tail, 0, last, m0);
+    }
+}
+
+proof fn lemma_scattered_pages(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>)
+    requires
+        run_list(o, u32::MAX as int),
+        scattered(o, pages, runs, n, new),
+        lies_in(o, runs.take(n)),
+    ensures
+        free_pages(runs.take(n)).subset_of(free_pages(o)),
+        free_pages(new) == free_pages(o).difference(free_pages(runs.take(n))),
+{
+    let lease = runs.take(n);
+    let last = runs[n - 1].len;
+    let tail = o.skip(n - 1);
+    let took = Run { start: o[n - 1].start, len: last };
+    assert(lease[n - 1] == took);
+    assert(new == cut(tail, 0, last));
+    lemma_skip_list(o, n - 1, u32::MAX as int);
+    lemma_cut_pages(tail, 0, last);
+    assert forall|p: int| has_page(lease, p) implies has_page(o, p) by {
+        let k = choose|k: int| 0 <= k < lease.len() && in_run(#[trigger] lease[k], p);
+        assert(in_run(o[k], p));
+    }
+    assert forall|p: int| has_page(new, p) implies has_page(o, p) && !has_page(lease, p) by {
+        assert(has_page(tail, p) && !in_run(took, p));
+        let a = choose|a: int| 0 <= a < tail.len() && in_run(#[trigger] tail[a], p);
+        let b = a + n - 1;
+        assert(tail[a] == o[b]);
+        assert(in_run(o[b], p));
+        if has_page(lease, p) {
+            let k = choose|k: int| 0 <= k < lease.len() && in_run(#[trigger] lease[k], p);
+            assert(in_run(o[k], p));
+            if k < b {
+                assert(end(o[k]) < o[b].start);
+            }
+        }
+    }
+    assert forall|p: int| has_page(o, p) && !has_page(lease, p) implies has_page(new, p) by {
+        let a = choose|a: int| 0 <= a < o.len() && in_run(#[trigger] o[a], p);
+        if a < n - 1 {
+            assert(runs[a] == o[a]);
+            assert(in_run(lease[a], p));
+        } else {
+            assert(tail[a - (n - 1)] == o[a]);
+            assert(in_run(tail[a - (n - 1)], p));
+            assert(has_page(tail, p));
+            assert(!in_run(lease[n - 1], p));
+        }
+    }
+    assert(free_pages(new) =~= free_pages(o).difference(free_pages(lease)));
 }
 
 // The proof tests. Verus derives each answer from the contract alone. Each
@@ -1071,7 +1382,79 @@ fn refute_no_run_fits_and_nothing_changes() {
     runtime_assert(start.is_some());
 }
 
+fn scatter_takes_runs_from_the_front() {
+    let mut free = two_runs();
+    let ghost old = free@;
+    reveal(prefix);
+    reveal_with_fuel(total, 3);
+    assert(old.take(0) =~= Seq::<Run>::empty() && old.take(1) =~= seq![old[0]]);
+    match super::take_scattered(&mut free, 4) {
+        Some((runs, n)) => {
+            runtime_assert(n == 2);
+            runtime_assert(runs[0].start == 0 && runs[0].len == 2 && runs[1].start == 5 && runs[1].len == 2);
+            runtime_assert(free.len() == 1 && free[0].start == 7 && free[0].len == 1);
+        },
+        None => runtime_assert(false),
+    }
+}
+
+#[cfg(pdd_refute)]
+fn refute_scatter_takes_runs_from_the_front() {
+    let mut free = two_runs();
+    let ghost old = free@;
+    reveal(prefix);
+    reveal_with_fuel(total, 3);
+    assert(old.take(0) =~= Seq::<Run>::empty() && old.take(1) =~= seq![old[0]]);
+    match super::take_scattered(&mut free, 4) {
+        Some((runs, n)) => runtime_assert(runs[1].len == 3),
+        None => {},
+    }
+}
+
+fn scatter_of_too_many_pages_changes_nothing() {
+    let mut free = two_runs();
+    let ghost old = free@;
+    reveal(prefix);
+    reveal_with_fuel(total, 3);
+    assert(old.take(0) =~= Seq::<Run>::empty() && old.take(1) =~= seq![old[0]]);
+    let lease = super::take_scattered(&mut free, 6);
+    runtime_assert(lease.is_none());
+    runtime_assert(free.len() == 2 && free[0].len == 2 && free[1].start == 5 && free[1].len == 3);
+}
+
+#[cfg(pdd_refute)]
+fn refute_scatter_of_too_many_pages_changes_nothing() {
+    let mut free = two_runs();
+    let ghost old = free@;
+    reveal(prefix);
+    reveal_with_fuel(total, 3);
+    assert(old.take(0) =~= Seq::<Run>::empty() && old.take(1) =~= seq![old[0]]);
+    let lease = super::take_scattered(&mut free, 6);
+    runtime_assert(lease.is_some());
+}
+
 // For every list that holds the invariant, and every number of pages.
+
+fn a_lease_has_at_most_max_segs_runs(free: Vec<Run>, pages: u32)
+    requires
+        can_take(free, pages),
+{
+    let mut free = free;
+    if let Some((_runs, n)) = super::take_scattered(&mut free, pages) {
+        runtime_assert(1 <= n && n <= MAX_SEGS);
+    }
+}
+
+#[cfg(pdd_refute)]
+fn refute_a_lease_has_at_most_max_segs_runs(free: Vec<Run>, pages: u32)
+    requires
+        can_take(free, pages),
+{
+    let mut free = free;
+    if let Some((_runs, n)) = super::take_scattered(&mut free, pages) {
+        runtime_assert(n < MAX_SEGS);
+    }
+}
 
 fn the_total_goes_down_by_the_lease(free: Vec<Run>, pages: u32)
     requires

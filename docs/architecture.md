@@ -866,6 +866,7 @@ on `vstd`, the library of Verus.
 | `insert_run` in `engine/pool.rs`, which puts a freed run back into the pool's free list | for a list that holds the run-list invariant and a run that shares no page with it: the new list is the old one with the run in its sorted place, made one run with each neighbour it touches. No overflow, no panic |
 | `first_fit` in `engine/pool.rs` | the index of the first run with `pages` pages or more; `None` exactly when no run has them |
 | `take_run` in `engine/pool.rs`, a lease in one piece and the send arena | the front of the first run that fits, as a take (below). `None` exactly when no run fits, and then the list is unchanged. No overflow, no panic |
+| `take_scattered` in `engine/pool.rs`, a lease in several pieces | 1 to `MAX_SEGS` runs from the front of the list, the last one maybe in part, as a take (below). `None` exactly when the first `MAX_SEGS` runs have too few pages, and then the list is unchanged. No overflow, no index out of bounds, no panic |
 | `first_from` in `engine/pool.rs`, with its key function `start_of` | the index of the first run that starts at `start` or later, for a list sorted by start |
 | `WrId::encode` in `rdma/wr.rs` | the class byte (1 to 4) from bit 40 on, the tag in the low 32 bits; unpacking that gives back the same class and tag, for all of them |
 | `WrId::decode`, `WrKind::from_id` | the class of bits 40..48, and for `decode` the tag of the low 32 bits; `None` exactly when the class byte is not 1 to 4. The other bits, which `encode` leaves zero, are ignored |
@@ -896,9 +897,15 @@ which is a take that never comes back.
 Not proven: that `check_range` turns `false` into `OutOfRange` (one `if`;
 Verus cannot read the trait), that a backend calls it, and a backend's own
 `check_range`; that a posted id comes from `encode` and a completion goes
-through `decode`, and that the HCA returns the id it was given; that
-`free_segs`, the only caller of `insert_run`, gives it a list and a run as
-its contract wants them, and the rest of the pool, its page counter included.
+through `decode`, and that the HCA returns the id it was given.
+
+Not proven about the pool: its methods, because Verus cannot read `Cell` and
+`RefCell`. `new` starts with one run of all pages, and only the proven
+functions change the list. By review only: `alloc` and `reserve_arena` ask for
+at least one page, and move the counter by the pages they took; `alloc` turns
+each run of a lease into its segment; and `free_segs` turns each segment of a
+lease back into its run, gives it to `insert_run` once, and moves the counter
+by its pages. A unit test compares the counter with the runs.
 
 Not proven either: that `apportion` follows the weights (the largest
 remainder first is only tested), and that the callers keep the
@@ -940,9 +947,10 @@ Verus reads a type, and a function without `self` in an impl, only under a
 line `#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]`; for a
 type, a declaration in the proof file does too, as for `Seg` and `Left`. Each
 function of such an impl needs a `verus_spec` line, a bare one if it has no
-contract. Where a contract does not follow by itself, the body may call a
-lemma of the proof file, `vstd::prelude::proof!(proof::<lemma>(..));`,
-directly under `#[cfg(feature = "verify")]`. No build has code for the call.
+contract, and so does a constant that a contract names, as `MAX_SEGS`. Where
+a contract does not follow by itself, the body may call a lemma of the proof
+file, `vstd::prelude::proof!(proof::<lemma>(..));`, directly under
+`#[cfg(feature = "verify")]`. No build has code for the call.
 
 `scripts/verus.sh` needs the release that `scripts/verus.env` names, and
 no rdma-core: default features are off. `scripts/verus.sh rdma` adds the
