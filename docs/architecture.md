@@ -863,16 +863,28 @@ on `vstd`, the library of Verus.
 | Proven | Contract |
 |--------|----------|
 | `range_fits` in `engine/backend.rs`, the check behind `Backend::check_range` | true exactly when `slba + nlb <= nr_blocks`, as a sum that cannot wrap. No overflow, no panic |
+| `insert_run` in `engine/pool.rs`, which puts a freed run back into the pool's free list | for a list that holds the run-list invariant and a run that shares no page with it: the new list is the old one with the run in its sorted place, made one run with each neighbour it touches. No overflow, no panic |
+| `first_from` in `engine/pool.rs`, with its key function `start_of` | the index of the first run that starts at `start` or later, for a list sorted by start |
 | `WrId::encode` in `rdma/wr.rs` | the class byte (1 to 4) from bit 40 on, the tag in the low 32 bits; unpacking that gives back the same class and tag, for all of them |
 | `WrId::decode`, `WrKind::from_id` | the class of bits 40..48, and for `decode` the tag of the low 32 bits; `None` exactly when the class byte is not 1 to 4. The other bits, which `encode` leaves zero, are ignored |
 | `split_even` in `cpus/spread.rs`, the group quotas of one node | for `n < usize::MAX`: `k` parts that sum to `n` (if `k > 0`), differ by at most one, the larger ones first. No arithmetic overflow, no division by zero |
 | `apportion` in `cpus/spread.rs`, the group seats of each node | for at least as many seats as nodes, a positive total weight, and spare seats times total weight within `usize`: one count per node, each at least 1, and they sum to `seats`. No arithmetic overflow, no division by zero, no index out of bounds |
 | `next_piece` in `engine/pool.rs`, the walk behind `SlotData::write_at` and `SlotData::for_each_seg` | a piece is not empty, lies inside one segment, and is exactly the next bytes of the range. So the pieces up to `None` are the range, each byte once and in order; a loop in the proof file shows it for every buffer and range. `None` comes when no byte of what is left lies in the buffer: what is left then is the part past the end. No overflow, no panic |
 
+The **run-list invariant** is `run_list` in `engine/pool/proof.rs`: no run
+is empty or reaches past the pool, and each ends before the next one
+starts, with at least one page between them. So the runs are sorted, do not
+overlap, and do not touch. Later proofs about the pool are to use this
+definition. `lemma_insert_run` goes from the contract of `insert_run` to
+what a pool needs: the invariant holds again, and the free pages are the old
+ones plus the pages of the run.
+
 Not proven: that `check_range` turns `false` into `OutOfRange` (one `if`;
 Verus cannot read the trait), that a backend calls it, and a backend's own
 `check_range`; that a posted id comes from `encode` and a completion goes
-through `decode`, and that the HCA returns the id it was given.
+through `decode`, and that the HCA returns the id it was given; that
+`free_segs`, the only caller of `insert_run`, gives it a list and a run as
+its contract wants them, and the rest of the pool, its page counter included.
 
 Not proven either: that `apportion` follows the weights (the largest
 remainder first is only tested), and that the callers keep the
@@ -892,11 +904,14 @@ segments of a `SlotData` are valid memory, do not overlap and add up to its
 Trusted: Verus, its solver Z3, `vstd` with its contracts for the std
 functions that the proven bodies call, and rustc. Verus runs on a Rust of
 its own, not the one that builds a release. This crate adds three
-assumptions about std, all in `cpus/spread/proof.rs`: what the type `Reverse`
+assumptions about std in `cpus/spread/proof.rs`: what the type `Reverse`
 is, that `Reverse<usize>` has a total order (`sort_by_key` asks for one), and
-that `usize::from(bool)` gives 0 or 1. It also adds two declarations, marked
-`// TRUSTED:` in `engine/pool/proof.rs`: they show Verus the fields of `Seg`
-and `Left`, and assume nothing about the values.
+that `usize::from(bool)` gives 0 or 1. It adds one in `engine/pool/proof.rs`:
+what std documents for `binary_search_by_key` on a sorted slice. It also adds
+three declarations, marked `// TRUSTED:` in the same file: they show Verus the
+fields of `Seg`, `Left` and `Run`, and assume nothing about the values. The
+contract of `insert_run` also asks for a list of fewer than `usize::MAX` runs,
+which every `Vec` of runs has.
 
 A contract is one attribute line on the function; its text, the lemmas and
 the proof tests are in a proof file next to it (`engine/backend/proof.rs`,
