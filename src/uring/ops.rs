@@ -297,7 +297,8 @@ impl Future for Accept {
     }
 }
 
-/// Accept one connection on a listening socket.
+/// Accept one connection on a listening socket. If the future is dropped, a
+/// connection that the kernel accepted for it is closed.
 pub fn accept(fd: &SharedFd) -> io::Result<Accept> {
     let op = Op::submit(
         Some(fd),
@@ -310,7 +311,7 @@ pub fn accept(fd: &SharedFd) -> io::Result<Accept> {
             .build()
             .user_data(key)
         },
-        Resources::None,
+        Resources::Accept,
     )?;
     Ok(Accept { op })
 }
@@ -335,7 +336,8 @@ impl AcceptMulti {
     }
 }
 
-/// Multishot accept: one SQE, a CQE per incoming connection.
+/// Multishot accept: one SQE, a CQE per incoming connection. Dropping the
+/// stream closes the accepted connections that nobody took from it.
 pub fn accept_multi(fd: &SharedFd) -> io::Result<AcceptMulti> {
     let op = MultiOp::submit(
         Some(fd),
@@ -344,7 +346,7 @@ pub fn accept_multi(fd: &SharedFd) -> io::Result<AcceptMulti> {
                 .build()
                 .user_data(key)
         },
-        Resources::None,
+        Resources::Accept,
     )?;
     Ok(AcceptMulti { op })
 }

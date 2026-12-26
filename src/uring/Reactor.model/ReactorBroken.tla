@@ -32,6 +32,15 @@ BugNoLeak ==
   /\ removal' = NoRemoval
   /\ UNCHANGED <<slab, fut, key, sq, shots, kern, cancelled, misfire, closed, forgotten>>
 
+\* orphan() that keeps the results nobody took.
+BugOrphanDrained == \E o \in Multi :
+  /\ ~closed /\ fut[o] = "live" /\ ~slab[key[o]].terminated
+  /\ fut' = [fut EXCEPT ![o] = "gone"]
+  /\ slab' = [slab EXCEPT ![key[o]].orphaned = TRUE]
+  /\ Push([t |-> "cancel", op |-> o, key |-> key[o]])
+  /\ removal' = NoRemoval
+  /\ UNCHANGED <<key, shots, closed, forgotten>>
+
 \* poll_next that takes the first result for the last.
 BugNoStaleDelivery == \E o \in Multi :
   /\ ~closed /\ fut[o] = "live" /\ slab[key[o]].results > 0
@@ -58,6 +67,7 @@ SpecFreedOnTerminal == Init /\ [][Next \/ BugFreedOnTerminal]_vars
 SpecDropOrphans == Init /\ [][Next \/ BugDropOrphans]_vars
 SpecFreedOnce == Init /\ [][Next \/ BugFreedOnce]_vars
 SpecNoLeak == Init /\ [][Next \/ BugNoLeak]_vars
+SpecOrphanDrained == Init /\ [][Next \/ BugOrphanDrained]_vars
 SpecNoStaleDelivery == Init /\ [][Next \/ BugNoStaleDelivery]_vars
 SpecCancelOwn == Init /\ [][Next \/ BugCancelOwn]_vars
 SpecReclaimed == Init /\ [][Next \/ BugReclaimed]_vars /\ Fair

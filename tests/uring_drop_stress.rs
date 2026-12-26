@@ -2,13 +2,14 @@
 //! never leak slab entries (the reactor reclaims them via terminal CQEs),
 //! and an orphaned op keeps the fd it names open until then.
 //!
-//! With `IOTGT_TRACE_DIR` set, the tests also write down what they saw of
-//! each op. `testing/tlc.sh` replays that against `src/uring/Reactor.model/`.
+//! With `IOTGT_TRACE_DIR` set, the tests that end with `save` also write down
+//! what they saw of each op. `testing/tlc.sh` replays that against
+//! `src/uring/Reactor.model/`.
 
 use std::cell::{Cell, RefCell};
 use std::fmt::{Debug, Write as _};
 use std::future::{Future, poll_fn};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -293,6 +294,71 @@ fn dropped_multishot_op_outlives_its_first_cqe() {
         assert_eq!(stats.cqes, stats.sqes + 1, "no CQE with F_MORE came");
     });
     recorder.save("dropped_multishot_op_outlives_its_first_cqe");
+}
+
+/// Connect `N` clients to a listener, let `drop_accept` build an accept op on
+/// it and drop that, and check that each client then sees its connection
+/// closed: the kernel accepted it, but nobody took its fd.
+fn assert_clients_closed<const N: usize>(drop_accept: impl AsyncFnOnce(&SharedFd)) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let clients: [TcpStream; N] = std::array::from_fn(|_| TcpStream::connect(addr).unwrap());
+    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+    let rec = Recorder::new(&rt, RingConfig::default());
+
+    rt.block_on(async move {
+        let fd = SharedFd::new(listener);
+        drop_accept(&fd).await;
+        wait_reclaimed(&rec).await;
+        assert_eq!(rec.reactor.pending_ops(), 0, "leaked accept op entry");
+
+        // The listener is still open, so only a close of the accepted
+        // connection ends the client's read.
+        for mut client in clients {
+            client
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let end = client.read(&mut [0u8; 1]);
+            assert_eq!(end.expect("accepted connection left open"), 0);
+        }
+    });
+}
+
+/// Long enough for the reactor to reap what an accept op has already done.
+async fn park_once() {
+    ops::sleep(Duration::from_millis(10))
+        .unwrap()
+        .await
+        .unwrap();
+}
+
+#[test]
+fn dropped_accept_closes_its_connection() {
+    assert_clients_closed::<1>(async |fd| drop(ops::accept(fd).unwrap()));
+}
+
+#[test]
+fn accept_dropped_with_an_unread_result_closes_its_connection() {
+    assert_clients_closed::<1>(async |fd| {
+        let op = ops::accept(fd).unwrap();
+        park_once().await;
+        drop(op);
+    });
+}
+
+#[test]
+fn dropped_accept_multi_closes_its_connections() {
+    assert_clients_closed::<3>(async |fd| drop(ops::accept_multi(fd).unwrap()));
+}
+
+/// The op is still armed when it is dropped, with results in its entry.
+#[test]
+fn accept_multi_dropped_with_unread_results_closes_its_connections() {
+    assert_clients_closed::<3>(async |fd| {
+        let op = ops::accept_multi(fd).unwrap();
+        park_once().await;
+        drop(op);
+    });
 }
 
 /// The `(st_dev, st_ino)` of the file `fd` names, or `None` once `fd` is

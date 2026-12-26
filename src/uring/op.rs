@@ -2,6 +2,7 @@
 //! op futures, and the resources kept alive on behalf of the kernel.
 
 use std::collections::VecDeque;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
@@ -17,8 +18,10 @@ pub(in crate::uring) const IGNORE_USER_DATA: u64 = u64::MAX;
 /// them. They are released (or handed back to the caller) only once the
 /// terminal CQE has been reaped.
 pub(in crate::uring) enum Resources {
-    /// Op references no caller memory (raw ops, fsync, accept, ...).
+    /// Op references no caller memory (raw ops, fsync, ...).
     None,
+    /// As `None`, for an accept: each successful CQE carries a new fd.
+    Accept,
     /// One owned data buffer (read/write/recv/send).
     Buffer(Box<[u8]>),
     /// Timespec referenced by a TIMEOUT SQE.
@@ -130,6 +133,16 @@ impl OpEntry {
 
     pub(in crate::uring) fn has_result(&self) -> bool {
         self.first.is_some() || !self.overflow.is_empty()
+    }
+
+    /// Throw away a result of a dropped future. An accepted connection is
+    /// closed: nobody else knows its fd.
+    pub(in crate::uring) fn discard(&self, result: CqeResult) {
+        if matches!(self.resources, Resources::Accept) && result.result >= 0 {
+            // SAFETY: a successful accept CQE carries a fresh fd owned by us,
+            // and no future took this one.
+            drop(unsafe { OwnedFd::from_raw_fd(result.result) });
+        }
     }
 }
 
