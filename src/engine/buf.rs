@@ -68,3 +68,18 @@ impl Drop for AlignedBuf {
 unsafe impl Send for AlignedBuf {}
 // SAFETY: &AlignedBuf only exposes &[u8].
 unsafe impl Sync for AlignedBuf {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zeroed_is_aligned_and_rounds_up() {
+        for (asked, got) in [(0, 4096), (100, 4096), (4096, 4096), (4097, 8192)] {
+            let buf = AlignedBuf::zeroed(asked);
+            assert_eq!(buf.len(), got);
+            assert_eq!(buf.as_ptr() as usize % BUF_ALIGN, 0);
+            assert!(buf.iter().all(|&b| b == 0));
+        }
+    }
+}

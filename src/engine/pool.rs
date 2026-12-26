@@ -743,6 +743,87 @@ mod tests {
     }
 
     #[test]
+    fn alloc_fails_when_the_pages_are_in_more_than_max_segs_runs() {
+        let p = BufPool::new(2 * (MAX_SEGS + 1) * PAGE);
+        let mut pages: Vec<_> = (0..2 * (MAX_SEGS + 1)).map(|_| p.alloc(PAGE)).collect();
+        // Free every other page: MAX_SEGS + 1 runs of one page.
+        pages.iter_mut().step_by(2).for_each(|page| *page = None);
+        assert_eq!(p.free_pages() as usize, MAX_SEGS + 1);
+        assert!(p.alloc((MAX_SEGS + 1) * PAGE).is_none());
+        assert_eq!(
+            p.free_pages() as usize,
+            MAX_SEGS + 1,
+            "a failed lease takes nothing"
+        );
+        let d = p.alloc(MAX_SEGS * PAGE).unwrap();
+        assert_eq!(d.segs().len(), MAX_SEGS);
+        assert_eq!(p.free_pages(), 1);
+    }
+
+    #[test]
+    fn a_scattered_lease_has_a_segment_for_each_run() {
+        let p = BufPool::new(6 * PAGE);
+        let a = p.alloc(2 * PAGE).unwrap(); // pages 0 and 1
+        let _b = p.alloc(PAGE).unwrap(); // page 2
+        drop(a);
+        let d = p.alloc(4 * PAGE).unwrap(); // 3 pages are left behind page 2
+        let base = p.arena().0 as usize;
+        let segs: Vec<_> = d
+            .segs()
+            .iter()
+            .map(|s| (s.ptr as usize - base, s.len))
+            .collect();
+        assert_eq!(segs, [(0, 2 * PAGE), (3 * PAGE, 2 * PAGE)]);
+        assert_eq!((d.len(), p.free_pages()), (4 * PAGE, 1));
+    }
+
+    #[test]
+    fn page_ptr_is_the_page_of_the_arena() {
+        let p = BufPool::new(3 * PAGE);
+        let (base, len) = p.arena();
+        assert_eq!(len, 3 * PAGE);
+        for page in 0..3u32 {
+            assert_eq!(
+                p.page_ptr(page) as usize,
+                base as usize + page as usize * PAGE
+            );
+        }
+    }
+
+    /// The pages of the free runs: the counter is to equal them.
+    fn pages_in_runs(p: &BufPool) -> u32 {
+        p.free.borrow().iter().map(|r| r.len).sum()
+    }
+
+    #[test]
+    fn the_send_arena_is_never_leased_and_the_counter_follows_the_runs() {
+        let p = BufPool::new(4 * PAGE);
+        assert!(p.reserve_arena(PAGE).is_none(), "not registered");
+        p.set_buf_index(0);
+        assert!(p.reserve_arena(5 * PAGE).is_none(), "no run that large");
+        assert_eq!((p.free_pages(), pages_in_runs(&p)), (4, 4));
+        let (arena, len) = p.reserve_arena(PAGE + 1).unwrap();
+        assert_eq!(len, 2 * PAGE);
+        assert_eq!(p.send_arena(), Some((arena, len)));
+        assert_eq!((p.free_pages(), pages_in_runs(&p)), (2, 2));
+        let outside = |d: &SlotData| {
+            d.segs().iter().all(|s| {
+                s.ptr as usize + s.len <= arena as usize || arena as usize + len <= s.ptr as usize
+            })
+        };
+        for _ in 0..3 {
+            let a = p.alloc(PAGE).unwrap();
+            let b = p.alloc(PAGE).unwrap();
+            assert!(outside(&a) && outside(&b));
+            assert!(p.alloc(PAGE).is_none(), "the arena is not handed out");
+            assert_eq!((p.free_pages(), pages_in_runs(&p)), (0, 0));
+            drop(a);
+            assert_eq!((p.free_pages(), pages_in_runs(&p)), (1, 1));
+        }
+        assert_eq!((p.free_pages(), pages_in_runs(&p)), (2, 2));
+    }
+
+    #[test]
     fn alloc_contiguous_then_free_coalesces() {
         let p = BufPool::new(4 * PAGE);
         {
