@@ -83,7 +83,7 @@ verify() {
     cargo verus focus --no-default-features --features "$features" -- --no-cheating \
         '-Zcrate-attr=feature(proc_macro_hygiene)' "$@" 2>&1 | tee "$log"
 }
-result() { grep '^verification results::' "$log" | tail -n 1; }
+result() { grep '^verification results::' "$log" | tail -n 1 || true; }
 
 verify || die "a proof failed"
 verified=$(result | sed -n 's/^verification results:: \([1-9][0-9]*\) verified, 0 errors$/\1/p')
