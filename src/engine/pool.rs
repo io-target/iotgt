@@ -382,8 +382,10 @@ fn first_from(free: &[Run], start: u32) -> usize {
 }
 
 /// Insert `run` into the sorted free list, coalescing with neighbors.
-#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(requires proof::can_insert(*vstd::prelude::old(free), run), ensures proof::inserted(*vstd::prelude::old(free), run, *final(free))))]
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(requires proof::can_insert(*vstd::prelude::old(free), run), ensures proof::released(*vstd::prelude::old(free), run, *final(free))))]
 fn insert_run(free: &mut Vec<Run>, run: Run) {
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_release(free, run));
     let pos = first_from(free, run.start);
     free.insert(pos, run);
     // Merge with the following run, then the preceding one.
