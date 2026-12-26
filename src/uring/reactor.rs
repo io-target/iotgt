@@ -483,6 +483,9 @@ impl Reactor {
             let Some(entry) = slab.get_mut(key) else {
                 return;
             };
+            while let Some(result) = entry.pop_result() {
+                entry.discard(result);
+            }
             if entry.terminated {
                 slab.remove(key);
                 return;
@@ -640,6 +643,7 @@ impl Reactor {
                 entry.terminated = true;
             }
             if entry.orphaned {
+                entry.discard(result);
                 if entry.terminated {
                     slab.remove(key);
                 }

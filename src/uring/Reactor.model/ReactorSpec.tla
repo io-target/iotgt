@@ -34,6 +34,9 @@ NoLeak ==
        ELSE fut[o] = "live" /\ key[o] = k
   /\ \A o \in Ops : fut[o] = "live" => slab[key[o]] # Empty /\ slab[key[o]].op = o
 
+\* An orphaned entry holds no result: nobody is left to take it.
+OrphanDrained == \A k \in Keys : slab[k] # Empty /\ slab[k].orphaned => slab[k].results = 0
+
 \* A completion for an orphaned entry is not delivered to a reused slot: the entry at a CQE's
 \* key is the one of the op that the CQE is for.
 NoStaleDelivery ==

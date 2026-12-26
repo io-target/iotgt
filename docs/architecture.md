@@ -406,7 +406,7 @@ Each queue thread runs a `QueueRuntime`:
 | Poll mode | a transport can make the park hook spin instead of sleep (`iotgt-nvme`'s RDMA `--poll`) |
 | Fixed tables | 1024 buffer slots and 64 file slots per ring, reserved at ring setup. A connection's data pool must register, or it is refused (§5, Install); a queue thread whose ring gets no buffer table does not start, and `harness::spawn` fails on a kernel without the ops; a backend file that cannot stays on its plain fd. A failure is a `RegisterError`: `NoReactor`, `Unsupported` (kernel before 6.15), `TableFull`, or `Refused(errno)`. `Refused(ENOMEM)` on a buffer is nearly always `RLIMIT_MEMLOCK`; `Refused(EMFILE)` on every file means `RLIMIT_NOFILE` is below 64. Test: `tests/uring_register_error.rs` |
 | Timers | `IORING_OP_TIMEOUT` futures. The control thread uses Tokio time |
-| Cancellation | the **slab entry** owns kernel-visible memory, not the future, and holds a `SharedFd` clone of the socket or eventfd it names: a socket op takes `&SharedFd`, so its fd cannot close, and its number cannot be reused, before the final CQE. A dropped future marks its entry orphaned. The reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the final CQE. Disk ops take a `BackendFd` instead and are `unsafe`: the backend keeps its file open. Test: `tests/uring_drop_stress.rs` |
+| Cancellation | the **slab entry** owns kernel-visible memory, not the future, and holds a `SharedFd` clone of the socket or eventfd it names: a socket op takes `&SharedFd`, so its fd cannot close, and its number cannot be reused, before the final CQE. A dropped future marks its entry orphaned. The reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the final CQE. A result that no future takes is thrown away; if it is an accepted connection, the reactor closes it. Disk ops take a `BackendFd` instead and are `unsafe`: the backend keeps its file open. Test: `tests/uring_drop_stress.rs` |
 | Fixed files | a slot in the ring's file table belongs to one open `BackendFile`, never to an fd number. Dropping the file, on any thread, bumps a process-wide count. Each reactor compares that count (one atomic load) when it parks and before it registers a file. If it moved, and no abandoned disk op is still in flight, the reactor clears the closed files' slots; an idle thread does so within its 1 s park timeout. A queue thread that lets go last closes the fd on a short-lived, unpinned thread, as a close can be slow. Test: `tests/backend_fd_reuse.rs` |
 
 **Runtime cost of holding the fd.** The `SharedFd` clone in the slab
@@ -446,6 +446,7 @@ the kernel's completions. It does so for 3 ops, one of them multishot, on
 | dropping a future before that orphans its entry and does not free it |
 | no entry is freed twice: a future removes only its own |
 | no entry leaks: each has a live future, or is an orphan whose terminal CQE is not reaped yet. And each live future has its entry |
+| an orphaned entry holds no unread result |
 | a CQE never finds another op's entry at its key |
 | nor does an `ASYNC_CANCEL` find another op |
 | an orphaned entry is freed in the end, or `Reactor`'s drop gives up and leaks it (2 ops only) |
@@ -463,9 +464,10 @@ The model trusts the kernel to do that, to match a cancel by `user_data`,
 to end each op with exactly one CQE without `F_MORE`, and to end a
 cancelled op. The last row also assumes that the thread keeps parking.
 
-Left out: what an entry holds (it is freed with the entry), the caller's
-memory that a raw op names, wakers and parking, the fixed tables, a push
-that fails, an enter that takes only a part of the queue, and CQ overflow.
+Left out: what an entry holds (it is freed with the entry), what a result
+carries (such as an accepted fd), the caller's memory that a raw op names,
+wakers and parking, the fixed tables, a push that fails, an enter that
+takes only a part of the queue, and CQ overflow.
 All limits are at the top of `Reactor.tla`.
 
 **Replay.** `testing/tlc.sh` also runs `tests/uring_drop_stress.rs`. Its
@@ -482,8 +484,9 @@ once the recording is falsified (`trace/*.cfg`).
 
 TLC searches for the hidden steps that fit. Their number grows with the
 factorial of the entries freed in one wait. So the drop of 1000 ops is not
-replayed, but the same test with 4 is. What `Reactor`'s drop does is only
-in the model.
+replayed, but the same test with 4 is. Nor are the dropped accepts: their
+tests check that the connection is closed, which the model leaves out.
+What `Reactor`'s drop does is only in the model.
 
 ## 5. Transport contract
 

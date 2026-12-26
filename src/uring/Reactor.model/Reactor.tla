@@ -22,6 +22,8 @@
 (*   - what an entry holds (buffer, timespec, fd): it is freed with the    *)
 (*     entry, so freeing the entry too early stands for it                 *)
 (*   - the caller's memory that a raw op names: no entry holds it          *)
+(*   - what a result carries: the fd of an accept is closed where its      *)
+(*     result is thrown away (OpEntry::discard)                            *)
 (*   - wakers, when park() returns, park probes and spin mode              *)
 (*   - the fixed-buffer and fixed-file tables                              *)
 (*   - a push that fails: submit_op removes the entry again, and orphan    *)
@@ -171,7 +173,8 @@ Drop(o) ==
      ELSE IF slab[key[o]].terminated   \* src: if entry.terminated {
           THEN /\ Remove(o)            \* src: slab.remove(key);
                /\ UNCHANGED <<sq, kernel>>
-          ELSE /\ slab' = [slab EXCEPT ![key[o]].orphaned = TRUE]    \* src: entry.orphaned = true;
+          ELSE /\ slab' = [slab EXCEPT ![key[o]].orphaned = TRUE,    \* src: entry.orphaned = true;
+                                       ![key[o]].results = 0]        \* src: while let Some(result) = entry.pop_result() {
                /\ Push([t |-> "cancel", op |-> o, key |-> key[o]])   \* src: let _ = self.push_sqe(&cancel, SqeClass::Other);
                /\ removal' = NoRemoval                               \* synth
   /\ UNCHANGED <<key, shots, closed, forgotten>>
