@@ -470,9 +470,20 @@ proof fn lemma_inserted_at(old: Seq<Run>, run: Run, pos: int, n: int)
             assert(if j < pos - 1 { touch(s2, j) } else { touch(s2, j + 1) });
         }
     }
-    assert forall|i: int, j: int| 0 <= i < j < new.len() implies end(#[trigger] new[i]) < (#[trigger] new[j]).start by {
-        assert(!touch(new, i));
-        assert(new[i + 1].len > 0);
+    lemma_no_touch(new, n);
+}
+
+/// Runs in order, of which no two touch, hold the invariant.
+proof fn lemma_no_touch(s: Seq<Run>, n: int)
+    requires
+        chain(s, n),
+        forall|j: int| !#[trigger] touch(s, j),
+    ensures
+        run_list(s, n),
+{
+    assert forall|i: int, j: int| 0 <= i < j < s.len() implies end(#[trigger] s[i]) < (#[trigger] s[j]).start by {
+        assert(!touch(s, i));
+        assert(s[i + 1].len > 0);
     }
 }
 
