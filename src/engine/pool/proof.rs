@@ -653,6 +653,280 @@ proof fn lemma_merge_touch(s: Seq<Run>, i: int, n: int)
     }
 }
 
+// Taking pages from the free-run list, and giving them back.
+
+/// The pages in all the runs. A plain number, so the sum cannot wrap. The
+/// pool's counter of free pages is to equal this of its free list.
+pub(super) open spec fn total(runs: Seq<Run>) -> nat
+    decreases runs.len(),
+{
+    if runs.len() == 0 {
+        0
+    } else {
+        total(runs.drop_last()) + runs.last().len as nat
+    }
+}
+
+/// No two of the runs share a page.
+pub(super) open spec fn all_apart(runs: Seq<Run>) -> bool {
+    forall|i: int, j: int| 0 <= i < j < runs.len() ==> apart(#[trigger] runs[i], #[trigger] runs[j])
+}
+
+/// What a take needs: at least one page asked for, and a list that holds
+/// the invariant.
+pub(super) open spec fn can_take(runs: Vec<Run>, pages: u32) -> bool {
+    &&& pages > 0
+    &&& run_list(runs@, u32::MAX as int)
+}
+
+/// What every take promises: the runs of `lease` left the free list `old`,
+/// and `new` is what stays.
+pub(super) open spec fn taken(old: Seq<Run>, pages: u32, lease: Seq<Run>, new: Seq<Run>) -> bool {
+    // The lease has exactly the pages asked for, in runs that are not empty
+    // and share no page.
+    &&& forall|k: int| 0 <= k < lease.len() ==> (#[trigger] lease[k]).len > 0
+    &&& all_apart(lease)
+    &&& total(lease) == pages
+    // It is made only of pages that were free.
+    &&& free_pages(lease).subset_of(free_pages(old))
+    // The free pages are the old ones without the lease: so the lease shares
+    // no page with the free runs, and none with anything that held no free
+    // page before, which is every other lease and the send arena.
+    &&& free_pages(new) == free_pages(old).difference(free_pages(lease))
+    // The total went down by the pages of the lease.
+    &&& total(new) + pages == total(old)
+    // The invariant holds again, for a pool of any size that held the list.
+    &&& forall|n: int| run_list(old, n) ==> #[trigger] run_list(new, n)
+}
+
+/// The run at `i` is the first with `pages` pages or more.
+pub(super) open spec fn fits_first(runs: Seq<Run>, pages: u32, i: int) -> bool {
+    &&& 0 <= i < runs.len()
+    &&& runs[i].len >= pages
+    &&& none_before(runs, pages, i)
+}
+
+/// None of the first `n` runs has `pages` pages.
+pub(super) open spec fn none_before(runs: Seq<Run>, pages: u32, n: int) -> bool {
+    forall|j: int| 0 <= j < n && j < runs.len() ==> (#[trigger] runs[j]).len < pages
+}
+
+/// The invariant of the loop of `first_fit`.
+pub(super) open spec fn none_fits(free: &[Run], pages: u32, i: usize) -> bool {
+    none_before(free@, pages, i as int)
+}
+
+/// What `first_fit` answers.
+pub(super) open spec fn fit(free: &[Run], pages: u32, found: Option<usize>) -> bool {
+    match found {
+        Some(i) => fits_first(free@, pages, i as int),
+        None => none_before(free@, pages, free@.len() as int),
+    }
+}
+
+/// `runs` without the first `pages` pages of the run at `i`.
+pub(super) open spec fn cut(runs: Seq<Run>, i: int, pages: u32) -> Seq<Run> {
+    if runs[i].len == pages {
+        runs.remove(i)
+    } else {
+        runs.update(i, Run { start: (runs[i].start + pages) as u32, len: (runs[i].len - pages) as u32 })
+    }
+}
+
+/// The one run of a lease in one piece.
+pub(super) open spec fn one(start: u32, pages: u32) -> Seq<Run> {
+    seq![Run { start, len: pages }]
+}
+
+/// What `take_run` does to the list.
+pub(super) open spec fn cut_run(old: Vec<Run>, pages: u32, start: Option<u32>, new: Vec<Run>) -> bool {
+    match start {
+        // It took the front of the first run that fits.
+        Some(s) => exists|i: int| #[trigger] fits_first(old@, pages, i) && s == old@[i].start && new@ =~= cut(old@, i, pages),
+        // No run fits, and nothing changed.
+        None => new@ =~= old@ && none_before(old@, pages, old@.len() as int),
+    }
+}
+
+/// What `take_run` promises: `cut_run`, and with it all of `taken`.
+pub(super) open spec fn took_run(old: Vec<Run>, pages: u32, start: Option<u32>, new: Vec<Run>) -> bool {
+    &&& cut_run(old, pages, start, new)
+    &&& match start {
+        Some(s) => taken(old@, pages, one(s, pages), new@),
+        None => true,
+    }
+}
+
+proof fn lemma_total_update(s: Seq<Run>, i: int, r: Run)
+    requires
+        0 <= i < s.len(),
+    ensures
+        total(s.update(i, r)) + s[i].len == total(s) + r.len,
+    decreases s.len(),
+{
+    if i == s.len() - 1 {
+        assert(s.update(i, r).drop_last() =~= s.drop_last());
+    } else {
+        assert(s.update(i, r).drop_last() =~= s.drop_last().update(i, r));
+        lemma_total_update(s.drop_last(), i, r);
+    }
+}
+
+proof fn lemma_total_remove(s: Seq<Run>, i: int)
+    requires
+        0 <= i < s.len(),
+    ensures
+        total(s.remove(i)) + s[i].len == total(s),
+    decreases s.len(),
+{
+    if i == s.len() - 1 {
+        assert(s.remove(i) =~= s.drop_last());
+    } else {
+        assert(s.remove(i).drop_last() =~= s.drop_last().remove(i));
+        lemma_total_remove(s.drop_last(), i);
+    }
+}
+
+/// Cutting pages off the front of the run at `i` takes them off the total.
+proof fn lemma_cut_total(s: Seq<Run>, i: int, pages: u32)
+    requires
+        run_list(s, u32::MAX as int),
+        0 <= i < s.len(),
+        0 < pages <= s[i].len,
+    ensures
+        total(cut(s, i, pages)) + pages == total(s),
+{
+    if s[i].len == pages {
+        lemma_total_remove(s, i);
+    } else {
+        lemma_total_update(s, i, cut(s, i, pages)[i]);
+    }
+}
+
+/// It keeps the invariant.
+proof fn lemma_cut_list(s: Seq<Run>, i: int, pages: u32, n: int)
+    requires
+        run_list(s, n),
+        n <= u32::MAX,
+        0 <= i < s.len(),
+        0 < pages <= s[i].len,
+    ensures
+        run_list(cut(s, i, pages), n),
+{
+    let c = cut(s, i, pages);
+    let whole = s[i].len == pages;
+    assert forall|a: int| 0 <= a < c.len() implies (#[trigger] c[a]).len > 0 && end(c[a]) <= n by {
+        let a0 = if whole && a >= i { a + 1 } else { a };
+        assert(end(c[a]) == end(s[a0]));
+    }
+    assert forall|a: int, b: int| 0 <= a < b < c.len() implies end(#[trigger] c[a]) < (#[trigger] c[b]).start by {
+        let a0 = if whole && a >= i { a + 1 } else { a };
+        let b0 = if whole && b >= i { b + 1 } else { b };
+        assert(end(c[a]) == end(s[a0]));
+        assert(c[b].start >= s[b0].start);
+        assert(end(s[a0]) < s[b0].start);
+    }
+}
+
+/// The pages it leaves are all but the ones cut off.
+proof fn lemma_cut_pages(s: Seq<Run>, i: int, pages: u32)
+    requires
+        run_list(s, u32::MAX as int),
+        0 <= i < s.len(),
+        0 < pages <= s[i].len,
+    ensures
+        forall|p: int|
+            #![auto]
+            has_page(cut(s, i, pages), p) <==> has_page(s, p) && !in_run(Run { start: s[i].start, len: pages }, p),
+{
+    let c = cut(s, i, pages);
+    let whole = s[i].len == pages;
+    let took = Run { start: s[i].start, len: pages };
+    assert forall|p: int| has_page(c, p) implies has_page(s, p) && !in_run(took, p) by {
+        let a = choose|a: int| 0 <= a < c.len() && in_run(#[trigger] c[a], p);
+        let a0 = if whole && a >= i { a + 1 } else { a };
+        assert(in_run(s[a0], p));
+        if a0 < i {
+            assert(end(s[a0]) < s[i].start);
+        } else if a0 > i {
+            assert(end(s[i]) < s[a0].start);
+        }
+    }
+    assert forall|p: int| has_page(s, p) && !in_run(took, p) implies has_page(c, p) by {
+        let a0 = choose|a: int| 0 <= a < s.len() && in_run(#[trigger] s[a], p);
+        let a = if whole && a0 > i { a0 - 1 } else { a0 };
+        assert(in_run(c[a], p));
+    }
+}
+
+/// What cutting pages off the front of the run at `i` does.
+proof fn lemma_cut(s: Seq<Run>, i: int, pages: u32)
+    requires
+        run_list(s, u32::MAX as int),
+        0 <= i < s.len(),
+        0 < pages <= s[i].len,
+    ensures
+        total(cut(s, i, pages)) + pages == total(s),
+        forall|n: int| run_list(s, n) ==> #[trigger] run_list(cut(s, i, pages), n),
+        forall|p: int|
+            #![auto]
+            has_page(cut(s, i, pages), p) <==> has_page(s, p) && !in_run(Run { start: s[i].start, len: pages }, p),
+{
+    lemma_cut_total(s, i, pages);
+    lemma_cut_pages(s, i, pages);
+    assert forall|n: int| run_list(s, n) implies #[trigger] run_list(cut(s, i, pages), n) by {
+        if n <= u32::MAX {
+            lemma_cut_list(s, i, pages, n);
+        } else {
+            lemma_cut_list(s, i, pages, u32::MAX as int);
+        }
+    }
+}
+
+/// The pages of a lease in one piece.
+proof fn lemma_one(start: u32, pages: u32)
+    ensures
+        total(one(start, pages)) == pages,
+        all_apart(one(start, pages)),
+        forall|p: int| #![auto] has_page(one(start, pages), p) <==> in_run(Run { start, len: pages }, p),
+{
+    let l = one(start, pages);
+    assert(l.drop_last() =~= Seq::<Run>::empty());
+    assert(total(l.drop_last()) == 0);
+    assert forall|p: int| #[trigger] in_run(Run { start, len: pages }, p) implies has_page(l, p) by {
+        assert(in_run(l[0], p));
+    }
+}
+
+/// Every take of `take_run` is a take as `taken` says.
+pub(super) proof fn lemma_take_run(old: &Vec<Run>, pages: u32)
+    requires
+        can_take(*old, pages),
+    ensures
+        forall|start: Option<u32>, new: Vec<Run>|
+            cut_run(*old, pages, start, new) ==> #[trigger] took_run(*old, pages, start, new),
+{
+    assert forall|start: Option<u32>, new: Vec<Run>| cut_run(*old, pages, start, new) implies #[trigger] took_run(
+        *old,
+        pages,
+        start,
+        new,
+    ) by {
+        if let Some(s) = start {
+            let i = choose|i: int| #[trigger] fits_first(old@, pages, i) && s == old@[i].start && new@ =~= cut(old@, i, pages);
+            let lease = one(s, pages);
+            assert(new@ == cut(old@, i, pages));
+            lemma_cut(old@, i, pages);
+            lemma_one(s, pages);
+            assert forall|p: int| #[trigger] has_page(lease, p) implies has_page(old@, p) by {
+                assert(in_run(old@[i], p));
+            }
+            assert(free_pages(lease).subset_of(free_pages(old@)));
+            assert(free_pages(new@) =~= free_pages(old@).difference(free_pages(lease)));
+        }
+    }
+}
+
 // The proof tests. Verus derives each answer from the contract alone. Each
 // has a twin `refute_*` with a wrong answer, which Verus must reject.
 
@@ -740,6 +1014,87 @@ fn refute_keeps_the_invariant_and_adds_the_pages() {
     proof {
         lemma_insert_run(old, run, free, 16);
         assert(free_pages(free@).contains(3));
+    }
+}
+
+// The same for the takes. The list has pages 0 and 1, and 5 to 7.
+
+fn two_runs() -> (free: Vec<Run>)
+    ensures
+        free@ =~= seq![Run { start: 0, len: 2 }, Run { start: 5, len: 3 }],
+        can_take(free, 1),
+{
+    let mut free: Vec<Run> = Vec::new();
+    free.push(Run { start: 0, len: 2 });
+    free.push(Run { start: 5, len: 3 });
+    free
+}
+
+fn starts_at(start: Option<u32>, at: u32) -> (yes: bool)
+    ensures
+        yes == (start == Some(at)),
+{
+    match start {
+        Some(s) => s == at,
+        None => false,
+    }
+}
+
+fn takes_the_front_of_the_first_run_that_fits() {
+    let mut free = two_runs();
+    let start = super::take_run(&mut free, 3);
+    runtime_assert(starts_at(start, 5));
+    runtime_assert(free.len() == 1 && free[0].start == 0 && free[0].len == 2);
+    let start = super::take_run(&mut free, 1);
+    runtime_assert(starts_at(start, 0));
+    runtime_assert(free.len() == 1 && free[0].start == 1 && free[0].len == 1);
+}
+
+#[cfg(pdd_refute)]
+fn refute_takes_the_front_of_the_first_run_that_fits() {
+    let mut free = two_runs();
+    let start = super::take_run(&mut free, 3);
+    runtime_assert(starts_at(start, 0));
+}
+
+fn no_run_fits_and_nothing_changes() {
+    let mut free = two_runs();
+    let start = super::take_run(&mut free, 4);
+    runtime_assert(start.is_none());
+    runtime_assert(free.len() == 2 && free[0].len == 2 && free[1].start == 5 && free[1].len == 3);
+}
+
+#[cfg(pdd_refute)]
+fn refute_no_run_fits_and_nothing_changes() {
+    let mut free = two_runs();
+    let start = super::take_run(&mut free, 4);
+    runtime_assert(start.is_some());
+}
+
+// For every list that holds the invariant, and every number of pages.
+
+fn the_total_goes_down_by_the_lease(free: Vec<Run>, pages: u32)
+    requires
+        can_take(free, pages),
+{
+    let mut free = free;
+    let ghost old = free@;
+    if super::take_run(&mut free, pages).is_some() {
+        assert(total(free@) == total(old) - pages);
+    } else {
+        assert(total(free@) == total(old));
+    }
+}
+
+#[cfg(pdd_refute)]
+fn refute_the_total_goes_down_by_the_lease(free: Vec<Run>, pages: u32)
+    requires
+        can_take(free, pages),
+{
+    let mut free = free;
+    let ghost old = free@;
+    if super::take_run(&mut free, pages).is_some() {
+        assert(total(free@) == total(old));
     }
 }
 
