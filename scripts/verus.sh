@@ -52,11 +52,13 @@ awk '
         lemma = gate && /^ +vstd::prelude::proof!\(proof::[a-z_]+\([a-z_, ]*\)\);$/
         if (gate && !lemma && !/^mod proof;$/)
             bad("only `mod proof;` and a call of a lemma may depend on the feature `verify`")
+        if (!gate && /^mod proof;$/) bad("`mod proof;` belongs behind the feature `verify`")
         gate = /^ *#\[cfg\(feature = "verify"\)\]$/
         marker = /^ *#\[cfg_attr\(feature = "verify", vstd::prelude::verus_verify\)\]$/
-        # Without its balanced parentheses, a contract alone leaves `)]`.
+        # Without its balanced parentheses, a contract alone leaves `)]`. One
+        # in a string would break the count, so a contract has no quotes.
         rest = $0
-        if (sub(/^ *#\[cfg_attr\(feature = "verify", vstd::prelude::verus_spec/, "", rest))
+        if (sub(/^ *#\[cfg_attr\(feature = "verify", vstd::prelude::verus_spec/, "", rest) && rest !~ /["\047]/)
             while (gsub(/\([^()]*\)/, "", rest)) continue
         if (rest != ")]" && !gate && !lemma && !marker && /"verify"|verus|vstd|pdd_refute/)
             bad("Verus belongs in a proof file; here only a contract, a marker or a call of a lemma may name it")
