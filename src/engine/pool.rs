@@ -396,6 +396,67 @@ fn insert_run(free: &mut Vec<Run>, run: Run) {
     }
 }
 
+/// The index of the first run in `free` that has `pages` pages or more.
+fn first_fit(free: &[Run], pages: u32) -> Option<usize> {
+    free.iter().position(|r| r.len >= pages)
+}
+
+/// Take `pages` pages in one piece: the front of the first run that has
+/// them. Gives their first page, or `None` and leaves `free` as it is.
+fn take_run(free: &mut Vec<Run>, pages: u32) -> Option<u32> {
+    let i = first_fit(free, pages)?;
+    let start = free[i].start;
+    free[i].start += pages;
+    free[i].len -= pages;
+    if free[i].len == 0 {
+        free.remove(i);
+    }
+    Some(start)
+}
+
+/// Take `pages` pages as the runs at the front of `free`, the last one
+/// maybe in part. Gives the runs and their number, or `None` and leaves
+/// `free` as it is: when it has too few pages, or they are in more than
+/// [`MAX_SEGS`] runs.
+fn take_scattered(free: &mut Vec<Run>, pages: u32) -> Option<([Run; MAX_SEGS], usize)> {
+    // Confirm it fits in ≤ MAX_SEGS runs before mutating.
+    let mut need = pages;
+    let mut count = 0;
+    for r in free.iter() {
+        if need == 0 {
+            break;
+        }
+        count += 1;
+        if count > MAX_SEGS {
+            return None;
+        }
+        need = need.saturating_sub(r.len);
+    }
+    if need > 0 {
+        return None;
+    }
+
+    // Carve from the front; every taken run is whole except the last.
+    let mut runs = [Run { start: 0, len: 0 }; MAX_SEGS];
+    let mut need = pages;
+    let mut nsegs = 0usize;
+    while need > 0 {
+        let take = need.min(free[0].len);
+        runs[nsegs] = Run {
+            start: free[0].start,
+            len: take,
+        };
+        nsegs += 1;
+        free[0].start += take;
+        free[0].len -= take;
+        need -= take;
+        if free[0].len == 0 {
+            free.remove(0);
+        }
+    }
+    Some((runs, nsegs))
+}
+
 #[allow(missing_docs)] // method names mirror the semantics
 impl BufPool {
     /// A pool of `bytes` rounded up to a whole number of pages (min 1).
@@ -449,15 +510,7 @@ impl BufPool {
     pub fn reserve_arena(&self, bytes: usize) -> Option<(*mut u8, usize)> {
         self.buf_index.get()?;
         let pages = u32::try_from(bytes.div_ceil(PAGE).max(1)).ok()?;
-        let mut free = self.free.borrow_mut();
-        let i = free.iter().position(|r| r.len >= pages)?;
-        let start = free[i].start;
-        free[i].start += pages;
-        free[i].len -= pages;
-        if free[i].len == 0 {
-            free.remove(i);
-        }
-        drop(free);
+        let start = take_run(&mut self.free.borrow_mut(), pages)?;
         self.free_pages.set(self.free_pages.get() - pages);
         let region = (self.page_ptr(start), pages as usize * PAGE);
         self.send_arena.set(Some(region));
@@ -504,13 +557,7 @@ impl BufPool {
         let mut segs = [NULL_SEG; MAX_SEGS];
 
         // Fast path: a single run that fits (keeps the buffer contiguous).
-        if let Some(i) = free.iter().position(|r| r.len >= pages) {
-            let start = free[i].start;
-            free[i].start += pages;
-            free[i].len -= pages;
-            if free[i].len == 0 {
-                free.remove(i);
-            }
+        if let Some(start) = take_run(&mut free, pages) {
             segs[0] = Seg {
                 ptr: self.page_ptr(start),
                 len: pages as usize * PAGE,
@@ -519,41 +566,15 @@ impl BufPool {
             return Some(self.make_lease(segs, 1, pages));
         }
 
-        // Scatter path: confirm it fits in ≤ MAX_SEGS runs before mutating.
-        let mut need = pages;
-        let mut count = 0;
-        for r in free.iter() {
-            if need == 0 {
-                break;
-            }
-            count += 1;
-            if count > MAX_SEGS {
-                return None;
-            }
-            need = need.saturating_sub(r.len);
-        }
-        if need > 0 {
-            return None; // (unreachable given the free_pages check)
-        }
-
-        // Carve from the front; every taken run is whole except the last.
-        let mut need = pages;
-        let mut nsegs = 0usize;
-        while need > 0 {
-            let take = need.min(free[0].len);
-            segs[nsegs] = Seg {
-                ptr: self.page_ptr(free[0].start),
-                len: take as usize * PAGE,
-            };
-            nsegs += 1;
-            free[0].start += take;
-            free[0].len -= take;
-            need -= take;
-            if free[0].len == 0 {
-                free.remove(0);
-            }
-        }
+        // Scatter path.
+        let (runs, nsegs) = take_scattered(&mut free, pages)?;
         drop(free);
+        for (seg, run) in segs.iter_mut().zip(&runs[..nsegs]) {
+            *seg = Seg {
+                ptr: self.page_ptr(run.start),
+                len: run.len as usize * PAGE,
+            };
+        }
         #[allow(clippy::cast_possible_truncation)] // nsegs <= MAX_SEGS (32)
         Some(self.make_lease(segs, nsegs as u8, pages))
     }
@@ -740,6 +761,61 @@ mod tests {
         assert_eq!(first_from(&free, 6), 1);
         assert_eq!(first_from(&free, 9), 2);
         assert_eq!(first_from(&[], 4), 0);
+    }
+
+    fn list(runs: &[(u32, u32)]) -> Vec<Run> {
+        runs.iter()
+            .map(|&(start, len)| Run { start, len })
+            .collect()
+    }
+
+    fn pairs(runs: &[Run]) -> Vec<(u32, u32)> {
+        runs.iter().map(|r| (r.start, r.len)).collect()
+    }
+
+    #[test]
+    fn take_run_takes_the_front_of_the_first_run_that_fits() {
+        let mut free = list(&[(0, 2), (5, 3), (10, 3)]);
+        assert_eq!(first_fit(&free, 3), Some(1));
+        assert_eq!(take_run(&mut free, 3), Some(5));
+        assert_eq!(pairs(&free), [(0, 2), (10, 3)], "a run taken whole is gone");
+        assert_eq!(take_run(&mut free, 1), Some(0));
+        assert_eq!(pairs(&free), [(1, 1), (10, 3)]);
+        assert_eq!(take_run(&mut free, 4), None);
+        assert_eq!(
+            pairs(&free),
+            [(1, 1), (10, 3)],
+            "no run fits: nothing changed"
+        );
+    }
+
+    #[test]
+    fn take_scattered_takes_from_the_front_and_splits_the_last_run() {
+        let mut free = list(&[(0, 2), (5, 3)]);
+        let (runs, n) = take_scattered(&mut free, 4).unwrap();
+        assert_eq!(pairs(&runs[..n]), [(0, 2), (5, 2)]);
+        assert_eq!(pairs(&free), [(7, 1)]);
+        assert!(take_scattered(&mut free, 2).is_none());
+        assert_eq!(pairs(&free), [(7, 1)], "too few pages: nothing changed");
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation)] // MAX_SEGS is 32
+    fn take_scattered_takes_at_most_max_segs_runs() {
+        let max = MAX_SEGS as u32;
+        // One run more than a lease may have, of one page each.
+        let mut free: Vec<Run> = (0..=max)
+            .map(|i| Run {
+                start: 2 * i,
+                len: 1,
+            })
+            .collect();
+        assert!(take_scattered(&mut free, max + 1).is_none());
+        assert_eq!(free.len(), MAX_SEGS + 1, "too many runs: nothing changed");
+        let (runs, n) = take_scattered(&mut free, max).unwrap();
+        assert_eq!(n, MAX_SEGS);
+        assert_eq!(pairs(&runs[MAX_SEGS - 1..]), [(2 * (max - 1), 1)]);
+        assert_eq!(pairs(&free), [(2 * max, 1)]);
     }
 
     #[test]
