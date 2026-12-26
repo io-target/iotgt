@@ -873,11 +873,13 @@ Trusted: Verus, its solver Z3, `vstd` with its contracts for `checked_add`,
 own, not the one that builds a release. No assumption is written in this
 crate.
 
-A contract is one attribute line on the function; its text and the proof
-tests are in a proof file next to it (`engine/backend/proof.rs`,
-`rdma/wr/proof.rs`). A proof test calls the function and states one answer,
-which must follow from the contract alone. Its twin states the wrong
-answer.
+A contract is one attribute line on the function; its text, the lemmas and
+the proof tests are in a proof file next to it (`engine/backend/proof.rs`,
+`rdma/wr/proof.rs`). A loop carries its invariant, and a closure its
+contract, in the same kind of line, but under `verus_only`, which only Verus
+sets: `#[cfg_attr(verus_only, vstd::prelude::verus_spec(..))]`. A proof test
+calls the function and states one answer, which must follow from the
+contract alone. Its twin states the wrong answer.
 
 Verus reads a type, and a function without `self` in an impl, only under a
 line `#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]`. Each
@@ -892,15 +894,16 @@ proofs in `src/rdma`, and needs rdma-core. Each passes only if
 
 1. the trust gate holds: there is no `assume` or `admit`; every other
    assumption is in a proof file, with a `// TRUSTED: <why>` comment
-   directly above it; and the feature `verify` changes no body. Verus
-   itself refuses an `external_body`, `assume_specification` or axiom that
-   is not marked `#[verus::trusted]`;
+   directly above it; and neither the feature `verify` nor `verus_only`
+   changes a body. Verus itself refuses an `external_body`,
+   `assume_specification` or axiom that is not marked `#[verus::trusted]`;
 2. every proof holds;
 3. Verus rejects every twin that the run builds.
 
 Left to review: a proof test without a twin, an assumption that a macro of
 ours marks as trusted, and a `cfg` in a proven body, of which Verus sees
-only one side. A contract in a module behind another feature than
+only one side: the gate reads single lines, so a string with a line break or
+an escape can hide one. A contract in a module behind another feature than
 `rdma` is not checked: such a proof needs a run of its own.
 
 ## 12. Milestones

@@ -37,9 +37,10 @@ found=$(verus --version 2>&1) || true
 # axiom that is not marked `#[verus::trusted]`. This half reads the source,
 # line by line:
 # - Outside the proof files (`proof.rs`), Verus shows only as `mod proof;`,
-#   as contracts with no other attribute behind them, as the bare marker
-#   `verus_verify`, and as calls of a lemma of the proof file. So the feature
-#   cannot give Verus another body than the one that ships.
+#   as contracts and loop invariants with no other attribute behind them, as
+#   the bare marker `verus_verify`, and as calls of a lemma of the proof file.
+#   So neither the feature nor `verus_only`, which only Verus sets, can give
+#   Verus another body than the one that ships.
 # - In a proof file, `// TRUSTED: <why>` stands directly above each
 #   assumption; only comments and attributes may come between.
 mapfile -t sources < <(find src -name '*.rs' | sort)
@@ -58,7 +59,7 @@ awk '
         # Without its balanced parentheses, a contract alone leaves `)]`. One
         # in a string would break the count, so a contract has no quotes.
         rest = $0
-        if (sub(/^ *#\[cfg_attr\(feature = "verify", vstd::prelude::verus_spec/, "", rest) && rest !~ /["\047]/)
+        if (sub(/^ *#\[cfg_attr\((feature = "verify"|verus_only), vstd::prelude::verus_spec/, "", rest) && rest !~ /["\047]/)
             while (gsub(/\([^()]*\)/, "", rest)) continue
         if (rest != ")]" && !gate && !lemma && !marker && /"verify"|verus|vstd|pdd_refute/)
             bad("Verus belongs in a proof file; here only a contract, a marker or a call of a lemma may name it")
@@ -75,10 +76,12 @@ awk '
 export CARGO_TARGET_DIR=target/verus
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
-# `focus` is `verify` without the proofs of `vstd`.
+# `focus` is `verify` without the proofs of `vstd`. An attribute on a loop, for
+# its invariant, needs `proc_macro_hygiene`; no build reads those attributes.
 verify() {
     cargo clean -q -p iotgt
-    cargo verus focus --no-default-features --features "$features" -- --no-cheating "$@" 2>&1 | tee "$log"
+    cargo verus focus --no-default-features --features "$features" -- --no-cheating \
+        '-Zcrate-attr=feature(proc_macro_hygiene)' "$@" 2>&1 | tee "$log"
 }
 result() { grep '^verification results::' "$log" | tail -n 1; }
 

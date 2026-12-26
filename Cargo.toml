@@ -91,8 +91,10 @@ missing_docs = "warn"
 # Every public type is printable with {:?} (C-DEBUG).
 missing_debug_implementations = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
-# Set by scripts/verus.sh to turn on the proofs that Verus must reject.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pdd_refute)"] }
+# `pdd_refute`: set by scripts/verus.sh to turn on the proofs that Verus must
+# reject. `verus_only`: set by Verus alone, for loop invariants and closure
+# contracts.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pdd_refute)", "cfg(verus_only)"] }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "warn"
