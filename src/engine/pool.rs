@@ -364,19 +364,24 @@ impl std::fmt::Debug for BufPool {
 }
 
 /// The first page of `run`.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(start => ensures start == run.start))]
 fn start_of(run: &Run) -> u32 {
     run.start
 }
 
 /// The index of the first run in `free`, sorted by start, that starts at
 /// `start` or later.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(pos => ensures proof::found(free, start, pos)))]
 fn first_from(free: &[Run], start: u32) -> usize {
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_starts_are_ordered());
     match free.binary_search_by_key(&start, start_of) {
         Ok(pos) | Err(pos) => pos,
     }
 }
 
 /// Insert `run` into the sorted free list, coalescing with neighbors.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(requires proof::can_insert(*vstd::prelude::old(free), run), ensures proof::inserted(*vstd::prelude::old(free), run, *final(free))))]
 fn insert_run(free: &mut Vec<Run>, run: Run) {
     let pos = first_from(free, run.start);
     free.insert(pos, run);

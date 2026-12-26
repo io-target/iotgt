@@ -1,9 +1,12 @@
-//! What Verus proves about [`next_piece`](super::next_piece), the segment
-//! walk behind `SlotData::write_at` and `SlotData::for_each_seg`. Only the
-//! feature `verify` compiles this file; `scripts/verus.sh` runs the proofs.
+//! What Verus proves about the pool: about [`next_piece`](super::next_piece),
+//! the segment walk behind `SlotData::write_at` and `SlotData::for_each_seg`;
+//! and about the free-run list, the invariant [`run_list`] and that
+//! [`insert_run`](super::insert_run) keeps it (its contract and
+//! [`lemma_insert_run`] together). Only the feature `verify` compiles this
+//! file; `scripts/verus.sh` runs the proofs.
 #![allow(dead_code, reason = "only Verus reads the proof tests")]
 
-use super::{Left, Seg, next_piece};
+use super::{Left, Run, Seg, next_piece};
 use vstd::pervasive::runtime_assert;
 use vstd::prelude::*;
 
@@ -263,6 +266,470 @@ fn refute_empty_range(ptr: *mut u8) {
     let mut left = Left { seg: 0, off: 5, len: 0 };
     let end = next_piece(&segs, &mut left);
     runtime_assert(end.is_some());
+}
+
+// The free-run list.
+
+// TRUSTED: `Run` is declared outside `verus!`, so this line tells Verus its
+// two fields. Verus checks them against the struct.
+#[verifier::external_type_specification]
+pub(super) struct ExRun(Run);
+
+/// The first `pos` runs start before `start`, and no other run does.
+pub(super) open spec fn split(runs: Seq<Run>, start: u32, pos: int) -> bool {
+    &&& 0 <= pos <= runs.len()
+    &&& forall|i: int| 0 <= i < runs.len() ==> ((#[trigger] runs[i]).start < start <==> i < pos)
+}
+
+/// What `first_from` answers, for a list with rising starts.
+pub(super) open spec fn found(free: &[Run], start: u32, pos: usize) -> bool {
+    (forall|i: int, j: int|
+        0 <= i < j < free@.len() ==> (#[trigger] free@[i]).start < (#[trigger] free@[j]).start)
+        ==> split(free@, start, pos as int)
+}
+
+// TRUSTED: vstd has no contract for this std function. It is what std
+// documents, for a slice sorted by a key with a total order: `Ok(i)` is an
+// element whose key is `b`; `Err(i)` is where such an element would go in, so
+// the key before it is smaller and the key at it greater. `i <= j` takes in
+// `i == j`: `f` gives one element always the same key. Of any other slice or
+// `f` it says nothing. The unit test `first_from_is_the_first_run_at_or_after`
+// runs the real one.
+#[verus::trusted]
+pub assume_specification<'a, T, B: Ord, F: FnMut(&'a T) -> B>[ <[T]>::binary_search_by_key ](
+    s: &'a [T],
+    b: &B,
+    f: F,
+) -> (r: Result<usize, usize>)
+    requires
+        forall|i: int| 0 <= i < s@.len() ==> #[trigger] f.requires((&s@[i],)),
+    ensures
+        vstd::laws_cmp::obeys_cmp::<B>() && (forall|i: int, j: int, x: B, y: B|
+            0 <= i <= j < s@.len() && #[trigger] f.ensures((&s@[i],), x) && #[trigger] f.ensures((&s@[j],), y)
+                ==> vstd::std_specs::cmp::OrdSpec::cmp_spec(&x, &y) != core::cmp::Ordering::Greater) ==> match r {
+            Ok(i) => i < s@.len() && exists|x: B| #[trigger]
+                f.ensures((&s@[i as int],), x)
+                    && vstd::std_specs::cmp::OrdSpec::cmp_spec(&x, b) == core::cmp::Ordering::Equal,
+            Err(i) => {
+                &&& i <= s@.len()
+                &&& i > 0 ==> exists|x: B| #[trigger]
+                    f.ensures((&s@[i - 1],), x)
+                        && vstd::std_specs::cmp::OrdSpec::cmp_spec(&x, b) == core::cmp::Ordering::Less
+                &&& i < s@.len() ==> exists|x: B| #[trigger]
+                    f.ensures((&s@[i as int],), x)
+                        && vstd::std_specs::cmp::OrdSpec::cmp_spec(&x, b) == core::cmp::Ordering::Greater
+            },
+        },
+;
+
+/// `u32` has the total order that the search needs of a key.
+pub(super) proof fn lemma_starts_are_ordered()
+    ensures
+        vstd::laws_cmp::obeys_cmp::<u32>(),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+}
+
+/// The page after the last one of `r`. A plain number, so it cannot wrap.
+pub(super) open spec fn end(r: Run) -> int {
+    r.start + r.len
+}
+
+/// The run-list invariant of a pool of `npages` pages: no run is empty or
+/// reaches past the pool, and each run ends before the next one starts,
+/// with at least one page between them. So the list is sorted by start,
+/// no two runs overlap, and no two touch.
+pub(super) open spec fn run_list(runs: Seq<Run>, npages: int) -> bool {
+    &&& forall|i: int| 0 <= i < runs.len() ==> (#[trigger] runs[i]).len > 0 && end(runs[i]) <= npages
+    &&& forall|i: int, j: int|
+        0 <= i < j < runs.len() ==> end(#[trigger] runs[i]) < (#[trigger] runs[j]).start
+}
+
+/// Page `p` is in `run`.
+pub(super) open spec fn in_run(run: Run, p: int) -> bool {
+    run.start <= p < end(run)
+}
+
+/// Page `p` is free: one of the runs holds it.
+pub(super) open spec fn has_page(runs: Seq<Run>, p: int) -> bool {
+    exists|i: int| 0 <= i < runs.len() && in_run(#[trigger] runs[i], p)
+}
+
+/// The free pages of a run list.
+pub(super) open spec fn free_pages(runs: Seq<Run>) -> ISet<int> {
+    ISet::new(|p: int| has_page(runs, p))
+}
+
+/// The pages of one run.
+pub(super) open spec fn pages_of(run: Run) -> ISet<int> {
+    ISet::new(|p: int| in_run(run, p))
+}
+
+/// The two runs share no page.
+pub(super) open spec fn apart(a: Run, b: Run) -> bool {
+    end(a) <= b.start || end(b) <= a.start
+}
+
+/// What `insert_run` needs: a list that holds the invariant, and a run of
+/// at least one page that shares no page with it. The list has room for one
+/// more run: a `Vec` of runs cannot hold `usize::MAX` of them.
+pub(super) open spec fn can_insert(runs: Vec<Run>, run: Run) -> bool {
+    &&& runs@.len() < usize::MAX
+    &&& run_list(runs@, u32::MAX as int)
+    &&& run.len > 0
+    &&& end(run) <= u32::MAX
+    &&& forall|i: int| 0 <= i < runs@.len() ==> apart(#[trigger] runs@[i], run)
+}
+
+/// The run at `i` ends where the next one starts.
+pub(super) open spec fn touch(s: Seq<Run>, i: int) -> bool {
+    0 <= i && i + 1 < s.len() && end(s[i]) == s[i + 1].start
+}
+
+/// `s`, with the runs at `i` and `i + 1` as one run if they touch.
+pub(super) open spec fn merge_next(s: Seq<Run>, i: int) -> Seq<Run> {
+    if touch(s, i) {
+        s.update(i, Run { start: s[i].start, len: (s[i].len + s[i + 1].len) as u32 }).remove(i + 1)
+    } else {
+        s
+    }
+}
+
+/// `runs` with `run` at index `pos`, then made one run with the run after
+/// it, and with the run before it, where they touch.
+pub(super) open spec fn inserted_at(runs: Seq<Run>, run: Run, pos: int) -> Seq<Run> {
+    merge_next(merge_next(runs.insert(pos, run), pos), pos - 1)
+}
+
+/// What `insert_run` leaves: `run` went in where the starts stay sorted,
+/// and was made one run with each neighbor that it touches.
+/// [`lemma_insert_run`] says what that means for the invariant and for the
+/// free pages.
+pub(super) open spec fn inserted(old: Vec<Run>, run: Run, new: Vec<Run>) -> bool {
+    exists|pos: int| #[trigger] split(old@, run.start, pos) && new@ =~= inserted_at(old@, run, pos)
+}
+
+/// `insert_run` keeps the invariant, for a pool of any size that holds the
+/// list and the run, and the free pages are the old ones plus the pages of
+/// the run.
+pub(super) proof fn lemma_insert_run(old: Vec<Run>, run: Run, new: Vec<Run>, npages: int)
+    requires
+        can_insert(old, run),
+        inserted(old, run, new),
+        run_list(old@, npages),
+        end(run) <= npages <= u32::MAX,
+    ensures
+        run_list(new@, npages),
+        free_pages(new@) == free_pages(old@).union(pages_of(run)),
+{
+    let pos = choose|pos: int| #[trigger]
+        split(old@, run.start, pos) && new@ =~= inserted_at(old@, run, pos);
+    lemma_inserted_at(old@, run, pos, npages);
+    assert(free_pages(new@) =~= free_pages(old@).union(pages_of(run)));
+}
+
+/// `run_list` before the merges: neighbors may still touch.
+spec fn chain(s: Seq<Run>, n: int) -> bool {
+    &&& forall|i: int| 0 <= i < s.len() ==> (#[trigger] s[i]).len > 0 && end(s[i]) <= n
+    &&& forall|i: int, j: int| 0 <= i < j < s.len() ==> end(#[trigger] s[i]) <= (#[trigger] s[j]).start
+}
+
+proof fn lemma_inserted_at(old: Seq<Run>, run: Run, pos: int, n: int)
+    requires
+        run_list(old, n),
+        n <= u32::MAX,
+        run.len > 0,
+        end(run) <= n,
+        forall|i: int| 0 <= i < old.len() ==> apart(#[trigger] old[i], run),
+        split(old, run.start, pos),
+    ensures
+        run_list(inserted_at(old, run, pos), n),
+        forall|p: int| #![auto] has_page(inserted_at(old, run, pos), p) <==> has_page(old, p) || in_run(run, p),
+{
+    let s1 = old.insert(pos, run);
+    let s2 = merge_next(s1, pos);
+    let new = merge_next(s2, pos - 1);
+    lemma_insert_chain(old, run, pos, n);
+    lemma_insert_pages(old, run, pos);
+    if touch(s1, pos) {
+        lemma_merge_next(s1, pos, n);
+        lemma_merge_touch(s1, pos, n);
+    }
+    // After the first merge, only the run before `pos` may still touch.
+    assert forall|j: int| #[trigger] touch(s2, j) implies j == pos - 1 by {
+        if touch(s1, pos) {
+            assert(if j < pos { touch(s1, j) } else { touch(s1, j + 1) });
+        }
+    }
+    if touch(s2, pos - 1) {
+        lemma_merge_next(s2, pos - 1, n);
+        lemma_merge_touch(s2, pos - 1, n);
+    }
+    assert forall|j: int| !#[trigger] touch(new, j) by {
+        if touch(new, j) && touch(s2, pos - 1) {
+            assert(if j < pos - 1 { touch(s2, j) } else { touch(s2, j + 1) });
+        }
+    }
+    assert forall|i: int, j: int| 0 <= i < j < new.len() implies end(#[trigger] new[i]) < (#[trigger] new[j]).start by {
+        assert(!touch(new, i));
+        assert(new[i + 1].len > 0);
+    }
+}
+
+/// Where `run` goes in, every run before it ends at its start or earlier,
+/// and every run after it starts at its end or later.
+proof fn lemma_neighbors(old: Seq<Run>, run: Run, pos: int, n: int)
+    requires
+        run_list(old, n),
+        run.len > 0,
+        forall|i: int| 0 <= i < old.len() ==> apart(#[trigger] old[i], run),
+        split(old, run.start, pos),
+    ensures
+        forall|i: int| 0 <= i < pos ==> end(#[trigger] old[i]) <= run.start,
+        forall|i: int| pos <= i < old.len() ==> end(run) <= (#[trigger] old[i]).start,
+{
+    assert forall|i: int| 0 <= i < pos implies end(#[trigger] old[i]) <= run.start by {
+        assert(apart(old[i], run));
+    }
+    assert forall|i: int| pos <= i < old.len() implies end(run) <= (#[trigger] old[i]).start by {
+        assert(apart(old[i], run));
+    }
+}
+
+proof fn lemma_insert_chain(old: Seq<Run>, run: Run, pos: int, n: int)
+    requires
+        run_list(old, n),
+        run.len > 0,
+        end(run) <= n,
+        forall|i: int| 0 <= i < old.len() ==> apart(#[trigger] old[i], run),
+        split(old, run.start, pos),
+    ensures
+        chain(old.insert(pos, run), n),
+        forall|i: int| #[trigger] touch(old.insert(pos, run), i) ==> i == pos - 1 || i == pos,
+{
+    let s1 = old.insert(pos, run);
+    lemma_neighbors(old, run, pos, n);
+    assert forall|i: int| 0 <= i < s1.len() implies (#[trigger] s1[i]).len > 0 && end(s1[i]) <= n by {
+        if i < pos {
+            assert(s1[i] == old[i]);
+        } else if i > pos {
+            assert(s1[i] == old[i - 1]);
+        }
+    }
+    assert forall|i: int, j: int| 0 <= i < j < s1.len() implies end(#[trigger] s1[i]) <= (#[trigger] s1[j]).start by {
+        if i < pos {
+            assert(s1[i] == old[i]);
+        } else if i > pos {
+            assert(s1[i] == old[i - 1]);
+        }
+        if j < pos {
+            assert(s1[j] == old[j]);
+        } else if j > pos {
+            assert(s1[j] == old[j - 1]);
+        }
+    }
+    assert forall|i: int| #[trigger] touch(s1, i) implies i == pos - 1 || i == pos by {
+        if i < pos - 1 {
+            assert(s1[i] == old[i] && s1[i + 1] == old[i + 1]);
+        } else if i > pos {
+            assert(s1[i] == old[i - 1] && s1[i + 1] == old[i]);
+        }
+    }
+}
+
+proof fn lemma_insert_pages(old: Seq<Run>, run: Run, pos: int)
+    requires
+        0 <= pos <= old.len(),
+    ensures
+        forall|p: int| #![auto] has_page(old.insert(pos, run), p) <==> has_page(old, p) || in_run(run, p),
+{
+    let s1 = old.insert(pos, run);
+    assert forall|p: int| has_page(s1, p) implies has_page(old, p) || in_run(run, p) by {
+        let k = choose|k: int| 0 <= k < s1.len() && in_run(#[trigger] s1[k], p);
+        if k != pos {
+            let i = if k < pos { k } else { k - 1 };
+            assert(in_run(old[i], p));
+        }
+    }
+    assert forall|p: int| has_page(old, p) || in_run(run, p) implies has_page(s1, p) by {
+        if in_run(run, p) {
+            assert(in_run(s1[pos], p));
+        } else {
+            let i = choose|i: int| 0 <= i < old.len() && in_run(#[trigger] old[i], p);
+            let k = if i < pos { i } else { i + 1 };
+            assert(in_run(s1[k], p));
+        }
+    }
+}
+
+/// A merge, run by run.
+proof fn lemma_merge_shape(s: Seq<Run>, i: int, n: int)
+    requires
+        chain(s, n),
+        n <= u32::MAX,
+        touch(s, i),
+    ensures
+        merge_next(s, i).len() == s.len() - 1,
+        forall|j: int| 0 <= j < i ==> #[trigger] merge_next(s, i)[j] == s[j],
+        merge_next(s, i)[i].start == s[i].start,
+        end(merge_next(s, i)[i]) == end(s[i + 1]),
+        merge_next(s, i)[i].len > 0,
+        forall|j: int| i < j < s.len() - 1 ==> #[trigger] merge_next(s, i)[j] == s[j + 1],
+{
+    assert(s[i].len + s[i + 1].len == end(s[i + 1]) - s[i].start);
+}
+
+/// A merge keeps the order and the pages.
+proof fn lemma_merge_next(s: Seq<Run>, i: int, n: int)
+    requires
+        chain(s, n),
+        n <= u32::MAX,
+        touch(s, i),
+    ensures
+        chain(merge_next(s, i), n),
+        forall|p: int| #![auto] has_page(merge_next(s, i), p) <==> has_page(s, p),
+{
+    hide(merge_next);
+    let m = merge_next(s, i);
+    lemma_merge_shape(s, i, n);
+    assert forall|j: int| 0 <= j < m.len() implies (#[trigger] m[j]).len > 0 && end(m[j]) <= n by {
+        if j == i {
+            assert(end(s[i + 1]) <= n);
+        } else if j > i {
+            assert(m[j] == s[j + 1]);
+        }
+    }
+    assert forall|j: int, k: int| 0 <= j < k < m.len() implies end(#[trigger] m[j]) <= (#[trigger] m[k]).start by {
+        let j0 = if j < i { j } else { j + 1 };
+        let k0 = if k <= i { k } else { k + 1 };
+        assert(end(m[j]) == end(s[j0]));
+        assert(m[k].start == s[k0].start);
+    }
+    assert forall|p: int| has_page(m, p) implies has_page(s, p) by {
+        let k = choose|k: int| 0 <= k < m.len() && in_run(#[trigger] m[k], p);
+        let j = if k < i { k } else if k > i { k + 1 } else if p < end(s[i]) { i } else { i + 1 };
+        assert(in_run(s[j], p));
+    }
+    assert forall|p: int| has_page(s, p) implies has_page(m, p) by {
+        let j = choose|j: int| 0 <= j < s.len() && in_run(#[trigger] s[j], p);
+        let k = if j <= i { j } else { j - 1 };
+        assert(in_run(m[k], p));
+    }
+}
+
+/// A merge makes no two runs touch that did not touch before.
+proof fn lemma_merge_touch(s: Seq<Run>, i: int, n: int)
+    requires
+        chain(s, n),
+        n <= u32::MAX,
+        touch(s, i),
+    ensures
+        forall|j: int| #[trigger] touch(merge_next(s, i), j) ==> if j < i { touch(s, j) } else { touch(s, j + 1) },
+{
+    hide(merge_next);
+    let m = merge_next(s, i);
+    lemma_merge_shape(s, i, n);
+    assert forall|j: int| #[trigger] touch(m, j) implies if j < i { touch(s, j) } else { touch(s, j + 1) } by {
+        if j < i - 1 {
+            assert(m[j] == s[j] && m[j + 1] == s[j + 1]);
+        } else if j == i - 1 {
+            assert(m[j] == s[j]);
+        } else if j == i {
+            assert(m[i + 1] == s[i + 2]);
+        } else {
+            assert(m[j] == s[j + 1] && m[j + 1] == s[j + 2]);
+        }
+    }
+}
+
+// The proof tests. Verus derives each answer from the contract alone. Each
+// has a twin `refute_*` with a wrong answer, which Verus must reject.
+
+fn into_an_empty_list() {
+    let mut free: Vec<Run> = Vec::new();
+    super::insert_run(&mut free, Run { start: 4, len: 2 });
+    runtime_assert(free.len() == 1 && free[0].start == 4 && free[0].len == 2);
+}
+
+#[cfg(pdd_refute)]
+fn refute_into_an_empty_list() {
+    let mut free: Vec<Run> = Vec::new();
+    super::insert_run(&mut free, Run { start: 4, len: 2 });
+    runtime_assert(free.len() == 1 && free[0].start == 4 && free[0].len == 3);
+}
+
+fn merges_with_the_run_before() {
+    let mut free: Vec<Run> = Vec::new();
+    free.push(Run { start: 0, len: 2 });
+    super::insert_run(&mut free, Run { start: 2, len: 3 });
+    runtime_assert(free.len() == 1 && free[0].start == 0 && free[0].len == 5);
+}
+
+#[cfg(pdd_refute)]
+fn refute_merges_with_the_run_before() {
+    let mut free: Vec<Run> = Vec::new();
+    free.push(Run { start: 0, len: 2 });
+    super::insert_run(&mut free, Run { start: 2, len: 3 });
+    runtime_assert(free.len() == 2);
+}
+
+fn merges_with_the_run_after() {
+    let mut free: Vec<Run> = Vec::new();
+    free.push(Run { start: 5, len: 3 });
+    super::insert_run(&mut free, Run { start: 2, len: 3 });
+    runtime_assert(free.len() == 1 && free[0].start == 2 && free[0].len == 6);
+}
+
+#[cfg(pdd_refute)]
+fn refute_merges_with_the_run_after() {
+    let mut free: Vec<Run> = Vec::new();
+    free.push(Run { start: 5, len: 3 });
+    super::insert_run(&mut free, Run { start: 2, len: 3 });
+    runtime_assert(free.len() == 2);
+}
+
+fn merges_with_both() {
+    let mut free: Vec<Run> = Vec::new();
+    free.push(Run { start: 0, len: 2 });
+    free.push(Run { start: 5, len: 3 });
+    super::insert_run(&mut free, Run { start: 2, len: 3 });
+    runtime_assert(free.len() == 1 && free[0].start == 0 && free[0].len == 8);
+}
+
+#[cfg(pdd_refute)]
+fn refute_merges_with_both() {
+    let mut free: Vec<Run> = Vec::new();
+    free.push(Run { start: 0, len: 2 });
+    free.push(Run { start: 5, len: 3 });
+    super::insert_run(&mut free, Run { start: 2, len: 3 });
+    runtime_assert(free.len() == 1 && free[0].start == 0 && free[0].len == 7);
+}
+
+// The same on the invariant and the pages, for a pool of 16 pages.
+fn keeps_the_invariant_and_adds_the_pages() {
+    let mut free: Vec<Run> = Vec::new();
+    free.push(Run { start: 0, len: 2 });
+    let ghost old = free;
+    let run = Run { start: 4, len: 2 };
+    super::insert_run(&mut free, run);
+    proof {
+        lemma_insert_run(old, run, free, 16);
+        assert(run_list(free@, 16));
+        assert(free_pages(free@).contains(5) && !free_pages(free@).contains(3));
+    }
+}
+
+#[cfg(pdd_refute)]
+fn refute_keeps_the_invariant_and_adds_the_pages() {
+    let mut free: Vec<Run> = Vec::new();
+    free.push(Run { start: 0, len: 2 });
+    let ghost old = free;
+    let run = Run { start: 4, len: 2 };
+    super::insert_run(&mut free, run);
+    proof {
+        lemma_insert_run(old, run, free, 16);
+        assert(free_pages(free@).contains(3));
+    }
 }
 
 } // verus!
