@@ -9,7 +9,7 @@
 
 This guide explains how the `iotgt` library is built. It is written for
 a reader who is new to the code. It is also the as-built spec: when the
-code changes, this file changes with it.
+architecture changes, this file changes with it.
 
 Section numbers are stable. Other documents point at them (for example
 "library spec §5").

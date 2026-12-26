@@ -9,8 +9,12 @@ with code in this repository.
 (edition 2024, MSRV 1.88, Linux ≥ 6.15): one library crate, nine
 modules. `docs/architecture.md` is the authoritative as-built spec —
 thread model, reactor, command-slot lifecycle, transport contract,
-module map. Keep it updated when behavior changes. `docs/roadmap.md`
-lists what comes next.
+module map. `docs/roadmap.md` lists what comes next.
+
+Update `docs/architecture.md` only when a commit changes the
+architecture (one of the topics above), and do it in that same commit.
+Do not touch it in a plain commit: bug fix, refactoring inside a module,
+tests, tuning, cleanup.
 
 `iotgt-nvme` (https://github.com/io-target/iotgt-nvme) is the NVMe/TCP
 and NVMe/RDMA frontend built on it, in its own repository with its own
