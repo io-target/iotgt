@@ -35,6 +35,7 @@ pub const MAX_TRANSFER_BYTES: u32 = 128 * 1024;
 
 /// Max physical segments a single command buffer can span:
 /// [`MAX_TRANSFER_BYTES`] divided by the 4 KiB page granule.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
 pub const MAX_SEGS: usize = 32;
 
 const _: () = assert!(MAX_SEGS * 4096 == MAX_TRANSFER_BYTES as usize);
@@ -429,10 +430,14 @@ fn take_run(free: &mut Vec<Run>, pages: u32) -> Option<u32> {
 /// maybe in part. Gives the runs and their number, or `None` and leaves
 /// `free` as it is: when it has too few pages, or they are in more than
 /// [`MAX_SEGS`] runs.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(lease => requires proof::can_take(*vstd::prelude::old(free), pages), ensures proof::took_scattered(*vstd::prelude::old(free), pages, lease, *final(free))))]
 fn take_scattered(free: &mut Vec<Run>, pages: u32) -> Option<([Run; MAX_SEGS], usize)> {
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_take_scattered(free, pages));
     // Confirm it fits in ≤ MAX_SEGS runs before mutating.
     let mut need = pages;
     let mut count = 0;
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::counting(*vstd::prelude::old(free), pages, *free, iter.index(), count, need), ensures proof::counted(*vstd::prelude::old(free), pages, *free, count, need), proof::at_end(*free, count, need)))]
     for r in free.iter() {
         if need == 0 {
             break;
@@ -451,6 +456,7 @@ fn take_scattered(free: &mut Vec<Run>, pages: u32) -> Option<([Run; MAX_SEGS], u
     let mut runs = [Run { start: 0, len: 0 }; MAX_SEGS];
     let mut need = pages;
     let mut nsegs = 0usize;
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(invariant proof::carving(*vstd::prelude::old(free), pages, *free, runs, nsegs, need), decreases need))]
     while need > 0 {
         let take = need.min(free[0].len);
         runs[nsegs] = Run {
