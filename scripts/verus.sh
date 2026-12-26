@@ -72,14 +72,14 @@ awk '
 ' "${sources[@]}" || die "the trust gate failed"
 
 # A target directory of its own, and cleaned: cargo prints no result for a
-# crate that it checked before.
+# crate that it checked before. `cargo verus focus` writes to `verus-partial`.
 export CARGO_TARGET_DIR=target/verus
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 # `focus` is `verify` without the proofs of `vstd`. An attribute on a loop, for
 # its invariant, needs `proc_macro_hygiene`; no build reads those attributes.
 verify() {
-    cargo clean -q -p iotgt
+    cargo clean -q -p iotgt --target-dir "$CARGO_TARGET_DIR/verus-partial"
     cargo verus focus --no-default-features --features "$features" -- --no-cheating \
         '-Zcrate-attr=feature(proc_macro_hygiene)' "$@" 2>&1 | tee "$log"
 }
