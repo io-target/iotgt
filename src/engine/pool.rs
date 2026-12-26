@@ -397,13 +397,24 @@ fn insert_run(free: &mut Vec<Run>, run: Run) {
 }
 
 /// The index of the first run in `free` that has `pages` pages or more.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(found => ensures proof::fit(free, pages, found)))]
+#[allow(clippy::needless_range_loop, clippy::manual_find)] // Verus has no contract for `position`
 fn first_fit(free: &[Run], pages: u32) -> Option<usize> {
-    free.iter().position(|r| r.len >= pages)
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(invariant proof::none_fits(free, pages, i)))]
+    for i in 0..free.len() {
+        if free[i].len >= pages {
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// Take `pages` pages in one piece: the front of the first run that has
 /// them. Gives their first page, or `None` and leaves `free` as it is.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(start => requires proof::can_take(*vstd::prelude::old(free), pages), ensures proof::took_run(*vstd::prelude::old(free), pages, start, *final(free))))]
 fn take_run(free: &mut Vec<Run>, pages: u32) -> Option<u32> {
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_take_run(free, pages));
     let i = first_fit(free, pages)?;
     let start = free[i].start;
     free[i].start += pages;
