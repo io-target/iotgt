@@ -171,8 +171,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo publish --dry-run
 
-  # (g) The Verus proofs and the trust gate, with default features off: no
-  # rdma-core. scripts/verus.env names the release.
+  # (g) The Verus proofs and the trust gate. scripts/verus.env names the
+  # release. The first run has default features off and no rdma-core; the
+  # second adds the proofs in src/rdma.
   verus:
     name: Verus proofs
     runs-on: ubuntu-latest
@@ -187,3 +188,8 @@ jobs:
           unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/verus-x86-linux" >> "$GITHUB_PATH"
       - run: scripts/verus.sh
+      - name: install rdma-core headers + libclang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libibverbs-dev librdmacm-dev libclang-dev
+      - run: scripts/verus.sh rdma
