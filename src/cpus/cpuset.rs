@@ -139,7 +139,9 @@ impl CpuSet {
     pub fn intersects(&self, other: &CpuSet) -> bool {
         self.words.iter().zip(&other.words).any(|(a, b)| a & b != 0)
     }
+}
 
+impl CpuSet {
     /// Parse the sysfs cpulist format, e.g. `"0-3,8,10-11"`. An empty
     /// (or whitespace-only) string is the empty set.
     pub fn from_cpulist(s: &str) -> io::Result<CpuSet> {
