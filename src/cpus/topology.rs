@@ -36,6 +36,7 @@ pub struct CpuTopology {
     pub cluster: Vec<CpuSet>,
 }
 
+// TRUSTED: calls the OS: reads a file, and parses its text.
 fn read_cpulist(path: &Path) -> io::Result<CpuSet> {
     CpuSet::from_cpulist(&std::fs::read_to_string(path)?)
 }
@@ -43,6 +44,7 @@ fn read_cpulist(path: &Path) -> io::Result<CpuSet> {
 /// Missing files read as the empty set: not-present CPUs have no
 /// `cpuN/` directory and offline CPUs may lack `topology/`, exactly
 /// the cases where the kernel sees empty topology masks.
+// TRUSTED: calls the OS: reads a file, and parses its text.
 fn read_cpulist_opt(path: &Path) -> io::Result<CpuSet> {
     match std::fs::read_to_string(path) {
         Ok(s) => CpuSet::from_cpulist(&s),
@@ -53,12 +55,15 @@ fn read_cpulist_opt(path: &Path) -> io::Result<CpuSet> {
 
 impl CpuTopology {
     /// Read the live machine topology from `/sys`.
+    // TRUSTED: calls the OS: reads sysfs.
     pub fn from_sysfs() -> io::Result<CpuTopology> {
         CpuTopology::from_sysfs_root(Path::new("/sys"))
     }
 
     /// Read a topology from an alternate sysfs root (fixture trees in
     /// tests).
+    // TRUSTED: calls the OS: reads sysfs directories and files. A unit test
+    // reads a fixture tree.
     pub fn from_sysfs_root(root: &Path) -> io::Result<CpuTopology> {
         let cpu_dir = root.join("devices/system/cpu");
         let possible = read_cpulist(&cpu_dir.join("possible"))?;

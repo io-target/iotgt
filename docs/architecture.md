@@ -887,6 +887,29 @@ on `vstd`, the library of Verus.
 | `from_iter` of `CpuSet` in `cpus/cpuset.rs` | a bare one, for every iterator: no arithmetic overflow, no index out of bounds, no panic of its own. Nothing is said about the set, not even that it is bounded |
 | `next_piece` in `engine/pool.rs`, the walk behind `SlotData::write_at` and `SlotData::for_each_seg` | a piece is not empty, lies inside one segment, and is exactly the next bytes of the range. So the pieces up to `None` are the range, each byte once and in order; a loop in the proof file shows it for every buffer and range. `None` comes when no byte of what is left lies in the buffer: what is left then is the part past the end. No overflow, no panic |
 
+**Modules proved whole.** `scripts/verus.sh` lists them, as directories.
+There, every `fn` outside `#[cfg(test)]` modules and proof files, also one in
+a trait impl or in another function, needs one of three things in the comments
+and attributes directly above it. Without one the run fails and names it. So
+does a contract next to a `cfg`, with which Verus might not read the function.
+
+| Term | Meaning |
+|------|---------|
+| Proved whole | a module in which every function has a contract, a model marker or a trusted entry |
+| Bare contract | a `verus_spec` line without `requires` or `ensures`: the body has no panic and no overflow. It counts as a contract |
+| Model marker | `// MODEL: <Model>.<Action>`: a TLA+ model covers the function. The `.tla` file of the model must define that name, and the model must have a trace replay |
+| Trusted entry | `// TRUSTED: <why>`: nothing is proven, and a contract next to it is assumed. That a unit test runs the function is left to review |
+
+The run prints the count of each. So far there is one module:
+
+```text
+src/cpus: 25 contracts, 0 model, 8 trusted
+```
+
+What is trusted there parses text or calls the OS. There is no other list of
+trusted functions: `grep -rn 'TRUSTED:' src` finds them, and the assumptions
+in the proof files.
+
 The **run-list invariant** is `run_list` in `engine/pool/proof.rs`: no run
 is empty or reaches past the pool, and each ends before the next one
 starts, with at least one page between them. So the runs are sorted, do not
@@ -942,7 +965,7 @@ sum or product may then overflow, and nothing checks for it.
 Not proven about `CpuSet`: what the table leaves out, which only unit tests
 check, and for `Debug::fmt` nothing does; that the iterator given to
 `from_iter` ends; and that there is memory for the words: `set` makes the set
-as long as the CPU number asks for. `from_cpulist` has no contract.
+as long as the CPU number asks for. `from_cpulist` is a trusted entry.
 
 Not proven about slot data: the two loops around `next_piece`, which are to
 hand each piece on once, as it is, until `None`; the pointer operations in
@@ -965,11 +988,7 @@ runs, nor the writer behind the `Formatter`. It adds one in
 `engine/pool/proof.rs`: what std documents for `binary_search_by_key` on a
 sorted slice. It also adds
 three declarations, marked `// TRUSTED:` in the same file: they show Verus the
-fields of `Seg`, `Left` and `Run`, and assume nothing about the values. Two
-functions are trusted without a Verus declaration, because no proof calls
-them; a `// TRUSTED:` comment at each says why, and a unit test runs it:
-`AlignedBuf::zeroed` gives a valid region of the length asked for, rounded up
-to 4 KiB, and `BufPool::page_ptr` the address of a page in it. The
+fields of `Seg`, `Left` and `Run`, and assume nothing about the values. The
 contract of `insert_run` also asks for a list of fewer than `usize::MAX` runs,
 which every `Vec` of runs has.
 
@@ -1004,9 +1023,10 @@ means in terms of the field.
 no rdma-core: default features are off. `scripts/verus.sh rdma` adds the
 proofs in `src/rdma`, and needs rdma-core. Each passes only if
 
-1. the trust gate holds: there is no `assume` or `admit`; every other
-   assumption is in a proof file, with a `// TRUSTED: <why>` comment
-   directly above it; and neither the feature `verify` nor `verus_only`
+1. the trust gate holds: in a module proved whole every function has a
+   contract, a model marker or a trusted entry; there is no
+   `assume` or `admit`; every other assumption is in a proof file, with a
+   `// TRUSTED: <why>` comment directly above it; and neither the feature `verify` nor `verus_only`
    changes a body. In shipped code the two marks of a trusted function,
    `verus::trusted` and `verifier::external_body`, pass only directly under
    such a comment, too: with both, a proven function may call it although
@@ -1018,7 +1038,7 @@ proofs in `src/rdma`, and needs rdma-core. Each passes only if
 
 Left to review: a proof test without a twin, an assumption that a macro of
 ours marks as trusted, and a `cfg` in a proven body, of which Verus sees
-only one side: the gate reads single lines, so a string with a line break or
+only one side, or around a module or an `impl`: the gate reads single lines, so a string with a line break or
 an escape can hide one. A contract in a module behind another feature than
 `rdma` is not checked: such a proof needs a run of its own.
 

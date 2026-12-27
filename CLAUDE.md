@@ -46,6 +46,8 @@ checks each one.
 
 A change to a function with a `verus_spec` line, or to a `proof.rs`, must
 also pass `scripts/verus.sh`, or in `src/rdma` `scripts/verus.sh rdma`.
+In a module proved whole (`whole=` in that script, now `src/cpus`) every
+function needs a contract, a `// MODEL:` or a `// TRUSTED:` line above it.
 `docs/architecture.md` §11.1 says what is proven, what is trusted, and
 where contracts and proofs go.
 
