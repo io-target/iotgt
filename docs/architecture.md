@@ -872,6 +872,7 @@ on `vstd`, the library of Verus.
 | `WrId::decode`, `WrKind::from_id` | the class of bits 40..48, and for `decode` the tag of the low 32 bits; `None` exactly when the class byte is not 1 to 4. The other bits, which `encode` leaves zero, are ignored |
 | `split_even` in `cpus/spread.rs`, the group quotas of one node | for `n < usize::MAX`: `k` parts that sum to `n` (if `k > 0`), differ by at most one, the larger ones first. No arithmetic overflow, no division by zero |
 | `apportion` in `cpus/spread.rs`, the group seats of each node | for at least as many seats as nodes, a positive total weight, and spare seats times total weight within `usize`: one count per node, each at least 1, and they sum to `seats`. No arithmetic overflow, no division by zero, no index out of bounds |
+| `CpuSet::new`, `set`, `clear`, `test`, `is_empty`, `and`, `or`, `andnot`, `intersects` and `Debug::fmt` in `cpus/cpuset.rs` | a bare one, for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. It does not say what the result is |
 | `next_piece` in `engine/pool.rs`, the walk behind `SlotData::write_at` and `SlotData::for_each_seg` | a piece is not empty, lies inside one segment, and is exactly the next bytes of the range. So the pieces up to `None` are the range, each byte once and in order; a loop in the proof file shows it for every buffer and range. `None` comes when no byte of what is left lies in the buffer: what is left then is the part past the end. No overflow, no panic |
 
 The **run-list invariant** is `run_list` in `engine/pool/proof.rs`: no run
@@ -915,6 +916,11 @@ the weights count CPUs. Only a group count of about 2^64 divided by the
 number of CPUs breaks a precondition: the product then overflows, and
 nothing checks for it.
 
+Not proven about `CpuSet`: what the ten functions return, which only unit
+tests check, and for `Debug::fmt` nothing does; and that there is memory for
+the words: `set` makes the set as long as the CPU number asks for. Its other
+functions have no contract.
+
 Not proven about slot data: the two loops around `next_piece`, which are to
 hand each piece on once, as it is, until `None`; the pointer operations in
 them; that a range past the end panics in a debug build only; and that the
@@ -926,8 +932,13 @@ functions that the proven bodies call, and rustc. Verus runs on a Rust of
 its own, not the one that builds a release. This crate adds three
 assumptions about std in `cpus/spread/proof.rs`: what the type `Reverse`
 is, that `Reverse<usize>` has a total order (`sort_by_key` asks for one), and
-that `usize::from(bool)` gives 0 or 1. It adds one in `engine/pool/proof.rs`:
-what std documents for `binary_search_by_key` on a sorted slice. It also adds
+that `usize::from(bool)` gives 0 or 1. It adds two in
+`cpus/cpuset/proof.rs`, for `CpuSet::test` and `Debug::fmt`: that
+`Option::is_some_and` does not panic if its closure may be called with the
+value, and that `Formatter::write_fmt` does not panic, nor any `Display` or
+`Debug` that it runs, nor the writer behind the `Formatter`. It adds one in
+`engine/pool/proof.rs`: what std documents for `binary_search_by_key` on a
+sorted slice. It also adds
 three declarations, marked `// TRUSTED:` in the same file: they show Verus the
 fields of `Seg`, `Left` and `Run`, and assume nothing about the values. Two
 functions are trusted without a Verus declaration, because no proof calls
@@ -939,21 +950,24 @@ which every `Vec` of runs has.
 
 A contract is one attribute line on the function; its text, the lemmas and
 the proof tests are in a proof file next to it (`engine/backend/proof.rs`,
-`engine/pool/proof.rs`, `rdma/wr/proof.rs`, `cpus/spread/proof.rs`). A loop
-carries its invariant, and a closure its contract, in the same kind of line,
-but under `verus_only`, which only Verus sets:
-`#[cfg_attr(verus_only, vstd::prelude::verus_spec(..))]`. A proof test
-calls the function and states one answer, which must follow from the
-contract alone. Its twin states the wrong answer.
+`engine/pool/proof.rs`, `rdma/wr/proof.rs`, `cpus/spread/proof.rs`,
+`cpus/cpuset/proof.rs`). A loop carries its invariant, and a closure its
+contract, in the same kind of line, but under `verus_only`, which only Verus
+sets:
+`#[cfg_attr(verus_only, vstd::prelude::verus_spec(..))]`. A `for` loop in a
+proven function needs the line even without an invariant, then a bare one. A
+proof test calls the function and states one answer, which must follow from
+the contract alone. Its twin states the wrong answer.
 
-Verus reads a type, and a function without `self` in an impl, only under a
-line `#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]`; for a
+Verus reads a type, a trait impl, and a function without `self` in an impl
+whose contract names its result (`verus_spec(r => ..)`), only under a line
+`#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]`; for a
 type, a declaration in the proof file does too, as for `Seg` and `Left`. Each
 function of such an impl needs a `verus_spec` line, a bare one if it has no
-contract, and so does a constant that a contract names, as `MAX_SEGS`. Where
-a contract does not follow by itself, the body may call a lemma of the proof
-file, `vstd::prelude::proof!(proof::<lemma>(..));`, directly under
-`#[cfg(feature = "verify")]`. No build has code for the call.
+contract, and so does a constant that a contract or a proven body names, as
+`MAX_SEGS`. Where a contract does not follow by itself, the body may call a
+lemma of the proof file, `vstd::prelude::proof!(proof::<lemma>(..));`, directly
+under `#[cfg(feature = "verify")]`. No build has code for the call.
 
 `scripts/verus.sh` needs the release that `scripts/verus.env` names, and
 no rdma-core: default features are off. `scripts/verus.sh rdma` adds the

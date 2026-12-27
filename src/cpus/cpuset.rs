@@ -4,12 +4,17 @@
 use std::fmt;
 use std::io;
 
+#[cfg(feature = "verify")]
+mod proof;
+
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
 const BITS_PER_WORD: usize = u64::BITS as usize;
 
 /// A set of CPU ids backed by a growable bit vector.
 ///
 /// Sets grow on demand; all binary operations
 /// accept operands of different lengths.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct CpuSet {
     words: Vec<u64>,
@@ -17,11 +22,13 @@ pub struct CpuSet {
 
 impl CpuSet {
     /// The empty set.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn new() -> CpuSet {
         CpuSet { words: Vec::new() }
     }
 
     /// Add `cpu` to the set.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn set(&mut self, cpu: usize) {
         let word = cpu / BITS_PER_WORD;
         if word >= self.words.len() {
@@ -31,6 +38,7 @@ impl CpuSet {
     }
 
     /// Remove `cpu` from the set.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn clear(&mut self, cpu: usize) {
         if let Some(word) = self.words.get_mut(cpu / BITS_PER_WORD) {
             *word &= !(1u64 << (cpu % BITS_PER_WORD));
@@ -38,6 +46,7 @@ impl CpuSet {
     }
 
     /// Whether `cpu` is in the set.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn test(&self, cpu: usize) -> bool {
         self.words
             .get(cpu / BITS_PER_WORD)
@@ -50,6 +59,7 @@ impl CpuSet {
     }
 
     /// Whether the set is empty.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn is_empty(&self) -> bool {
         self.words.iter().all(|&w| w == 0)
     }
@@ -79,6 +89,7 @@ impl CpuSet {
     }
 
     /// `self & other`.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn and(&self, other: &CpuSet) -> CpuSet {
         CpuSet {
             words: self
@@ -91,8 +102,10 @@ impl CpuSet {
     }
 
     /// `self | other`.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn or(&self, other: &CpuSet) -> CpuSet {
         let mut words = vec![0u64; self.words.len().max(other.words.len())];
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec)]
         for (i, w) in words.iter_mut().enumerate() {
             *w = self.words.get(i).copied().unwrap_or(0) | other.words.get(i).copied().unwrap_or(0);
         }
@@ -100,6 +113,7 @@ impl CpuSet {
     }
 
     /// `self & !other`.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn andnot(&self, other: &CpuSet) -> CpuSet {
         CpuSet {
             words: self
@@ -112,6 +126,7 @@ impl CpuSet {
     }
 
     /// Whether the sets share any CPU.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     pub fn intersects(&self, other: &CpuSet) -> bool {
         self.words.iter().zip(&other.words).any(|(a, b)| a & b != 0)
     }
@@ -185,7 +200,9 @@ impl fmt::Display for CpuSet {
     }
 }
 
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 impl fmt::Debug for CpuSet {
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "CpuSet({self})")
     }
