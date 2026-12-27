@@ -876,8 +876,8 @@ on `vstd`, the library of Verus.
 | `apportion` in `cpus/spread.rs`, the group seats of each node | for at least as many seats as nodes, a positive total weight, and spare seats times total weight within `usize`: one count per node, each at least 1, and they sum to `seats`. No arithmetic overflow, no division by zero, no index out of bounds |
 | `CpuSet::set`, `clear` in `cpus/cpuset.rs` | for every set and every CPU number: afterwards that CPU is in the set (`set`) or not in it (`clear`), and every other CPU as before. Both keep a set bounded (below), `set` for a CPU number up to `usize::MAX - 64`. No arithmetic overflow, no index out of bounds, no panic |
 | `CpuSet::test` | true exactly when the CPU is in the set; no panic |
-| `CpuSet::new`, `is_empty`, `and`, `or`, `andnot`, `intersects` and `Debug::fmt` in `cpus/cpuset.rs` | for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. `and`, `or` and `andnot` also keep a set bounded. Nothing else is said about the result |
-| `CpuSet::weight` and `last` in `cpus/cpuset.rs` | for a bounded set (below): no arithmetic overflow, no panic. A CPU that `last` gives is at most `usize::MAX - 64`. Neither that it is the highest nor that `weight` is the count is said |
+| `CpuSet::new`, `is_empty`, `and`, `or`, `andnot`, `intersects` and `Debug::fmt` in `cpus/cpuset.rs` | for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. `new` gives a bounded set (below); `and`, `or` and `andnot` keep a set bounded. Nothing else is said about the result |
+| `CpuSet::weight`, `iter`, `first` and `last` in `cpus/cpuset.rs` | for a bounded set (below): no arithmetic overflow, no panic. The walk of `iter` comes to an end, and a CPU that `iter`, `first` or `last` gives is at most `usize::MAX - 64`, so it can be added to a set that stays bounded. Not said: which CPUs come, in which order, and that `weight` is their count |
 | `next_piece` in `engine/pool.rs`, the walk behind `SlotData::write_at` and `SlotData::for_each_seg` | a piece is not empty, lies inside one segment, and is exactly the next bytes of the range. So the pieces up to `None` are the range, each byte once and in order; a loop in the proof file shows it for every buffer and range. `None` comes when no byte of what is left lies in the buffer: what is left then is the part past the end. No overflow, no panic |
 
 The **run-list invariant** is `run_list` in `engine/pool/proof.rs`: no run
@@ -904,6 +904,14 @@ word past the one of CPU `usize::MAX - 64`. The number of its bits then fits in
 a `usize`. On a 64-bit machine only a set of 2^61 bytes or more is not bounded;
 nothing checks for it.
 
+A proven function walks a `CpuSet` with a `for` over `iter`. The loop needs
+the invariant `CpuSet::walking` of the same file:
+`#[cfg_attr(verus_only, vstd::prelude::verus_spec(it => invariant CpuSet::walking(it)))]`.
+A loop knows only its invariants, and `iter` hides the type of its iterator:
+without the line, Verus forgets inside the loop that the iterator keeps the laws
+of `vstd`. A proof test copies a set this way, and shows that the copy is
+bounded.
+
 Not proven: that `check_range` turns `false` into `OutOfRange` (one `if`;
 Verus cannot read the trait), that a backend calls it, and a backend's own
 `check_range`; that a posted id comes from `encode` and a completion goes
@@ -928,9 +936,10 @@ nothing checks for it.
 
 Not proven about `CpuSet`: which CPUs are in the sets that `new`, `and`, `or`
 and `andnot` return, such as that a `new` set is empty, nor what `is_empty`,
-`intersects`, `weight` and `last` answer; only unit tests check that, and for
-`Debug::fmt` nothing does. Nor that there is memory for the words: `set` makes
-the set as long as the CPU number asks for. Its other functions have no contract.
+`intersects`, `weight`, `iter`, `first` and `last` answer; only unit tests check
+that, and for `Debug::fmt` nothing does. Nor that there is memory for the words:
+`set` makes the set as long as the CPU number asks for. Its other functions have
+no contract.
 
 Not proven about slot data: the two loops around `next_piece`, which are to
 hand each piece on once, as it is, until `None`; the pointer operations in
@@ -976,8 +985,9 @@ whose contract names its result (`verus_spec(r => ..)`), only under a line
 `#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]`; for a
 type, a declaration in the proof file does too, as for `Seg` and `Left`. Each
 function of such an impl needs a `verus_spec` line, a bare one if it has no
-contract, and so does a constant that a contract or a proven body names, as
-`MAX_SEGS`. Where a contract does not follow by itself, the body may call a
+contract, so `CpuSet::from_cpulist`, which Verus cannot read, has an impl of
+its own. A constant that a contract or a proven body names needs the line, too,
+as `MAX_SEGS`. Where a contract does not follow by itself, the body may call a
 lemma of the proof file, `vstd::prelude::proof!(proof::<lemma>(..));`, directly
 under `#[cfg(feature = "verify")]`. No build has code for the call.
 
