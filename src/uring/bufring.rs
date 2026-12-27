@@ -156,6 +156,12 @@ impl BufRing {
     /// themselves. Fixed-buffer registration is best-effort here (`buf_index`
     /// entries may be `None`); production connections use
     /// [`for_connection`](Self::for_connection), which requires it.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `ring_bytes` is 8 GiB or more: the size of a buffer
+    /// must fit `u32`. Also fails without a reactor on this thread, or when the
+    /// kernel can't register the buf_ring.
     pub fn new(bgid: u16, ring_bytes: usize) -> io::Result<Rc<BufRing>> {
         Self::build(bgid, false, false, ring_bytes)
     }
@@ -166,8 +172,9 @@ impl BufRing {
     /// # Errors
     ///
     /// The caller falls back to the classic recv path. Fails when the bgid
-    /// pool is exhausted, a sub-buffer can't be registered as a fixed buffer
-    /// (the inner error is then the
+    /// pool is exhausted, `ring_bytes` is 8 GiB or more (see
+    /// [`new`](Self::new)), a sub-buffer can't be registered as a fixed
+    /// buffer (the inner error is then the
     /// [`RegisterError`](crate::uring::RegisterError)), or the kernel can't
     /// register the buf_ring. Any partial setup is fully unwound first
     /// (fixed buffers unregistered, bgid returned).
@@ -190,6 +197,8 @@ impl BufRing {
         let reactor = Reactor::current()?;
         let half = (ring_bytes / 2) & !(PAGE - 1);
         let buf_size = half.max(PAGE);
+        let buf_size_u32 = u32::try_from(buf_size)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "ring_bytes too large"))?;
         let ring = AlignedMem::zeroed(NBUFS as usize * size_of::<BufRingEntry>());
         let data = AlignedMem::zeroed(NBUFS as usize * buf_size);
 
@@ -224,8 +233,7 @@ impl BufRing {
             ring,
             fixed,
             data,
-            #[allow(clippy::cast_possible_truncation)] // buf_size is page-aligned; max practical value fits u32
-            buf_size: buf_size as u32,
+            buf_size: buf_size_u32,
             tail: Cell::new(0),
             pending: [Cell::new(0), Cell::new(0)],
             awaiting: [Cell::new(false), Cell::new(false)],
@@ -641,6 +649,17 @@ mod tests {
             let ring = BufRing::new(11, 4 * 1024 * 1024).unwrap();
             assert_eq!(ring.nbufs(), 2);
             assert_eq!(ring.buf_size(), 2 * 1024 * 1024);
+        });
+    }
+
+    #[test]
+    fn refuses_a_buffer_size_past_u32() {
+        let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+        rt.block_on(async {
+            for ring_bytes in [8 << 30, usize::MAX] {
+                let err = BufRing::new(14, ring_bytes).expect_err("half does not fit u32");
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            }
         });
     }
 

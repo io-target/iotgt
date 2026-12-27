@@ -203,7 +203,7 @@ userspace, so two readers would mix their bytes.
 | Mode | Incremental (`IOU_PBUF_RING_INC`): one buffer takes many CQEs at a rising offset while `F_BUF_MORE` is set |
 | Fixed buffers | Each sub-buffer is registered, so the backend can `WRITE_FIXED` from it. If registration fails, `for_connection` returns an `io::Error` holding the `RegisterError`, and the transport falls back to classic |
 | `bgid` | From a thread-local pool (64 ids); freed on drop |
-| Size | `ring_bytes` per connection, chosen by the transport (`iotgt-nvme`: `--recv-buf-mb`, default 0 = off) |
+| Size | `ring_bytes` per connection, chosen by the transport (`iotgt-nvme`: `--recv-buf-mb`, default 0 = off). 8 GiB or more is refused with `InvalidInput`: the size of a sub-buffer must fit `u32` |
 
 Buffer bookkeeping. Only `borrow` and `release` are public; the reader
 alone makes the other calls:
