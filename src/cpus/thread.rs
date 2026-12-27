@@ -1,6 +1,8 @@
 //! Thread-level OS introspection: kernel tid and live CPU affinity,
 //! reported as kernel cpulists for control-plane visibility.
 
+use crate::cpus::CpuSet;
+
 /// Kernel thread id of the calling thread.
 pub fn current_tid() -> i32 {
     // SAFETY: gettid has no preconditions and cannot fail.
@@ -34,35 +36,24 @@ pub fn cpus_of(tid: i32) -> String {
     if online > 0 && i64::from(count) >= online {
         return "*".to_owned();
     }
-    fn flush(out: &mut String, run: (usize, usize)) {
-        use std::fmt::Write;
-        if !out.is_empty() {
-            out.push(',');
-        }
-        let _ = if run.0 == run.1 {
-            write!(out, "{}", run.0)
-        } else {
-            write!(out, "{}-{}", run.0, run.1)
-        };
-    }
-    let mut out = String::new();
-    let mut run: Option<(usize, usize)> = None;
     #[allow(clippy::cast_sign_loss)] // CPU_SETSIZE is a positive constant
-    for cpu in 0..(libc::CPU_SETSIZE as usize) {
+    let cpus: CpuSet = (0..(libc::CPU_SETSIZE as usize))
         // SAFETY: cpu < CPU_SETSIZE bounds the bit lookup.
-        if unsafe { libc::CPU_ISSET(cpu, &set) } {
-            run = match run {
-                Some((start, end)) if end + 1 == cpu => Some((start, cpu)),
-                Some(prev) => {
-                    flush(&mut out, prev);
-                    Some((cpu, cpu))
-                }
-                None => Some((cpu, cpu)),
-            };
+        .filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) })
+        .collect();
+    cpus.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn affinity_is_a_cpulist() {
+        let cpus = current_cpus();
+        if cpus != "*" {
+            assert_eq!(CpuSet::from_cpulist(&cpus).unwrap().to_string(), cpus);
+            assert!(!cpus.is_empty());
         }
     }
-    if let Some(prev) = run {
-        flush(&mut out, prev);
-    }
-    out
 }
