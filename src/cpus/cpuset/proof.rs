@@ -121,6 +121,14 @@ pub open spec fn counted(n: usize, words: int) -> bool {
     n <= 64 * words
 }
 
+/// `vstd` asks what `from_iter` ensures. Nothing: its contract is bare.
+#[cfg(verus_only)]
+impl vstd::std_specs::iter::FromIteratorSpecImpl<usize> for CpuSet {
+    open spec fn from_iter_ensures(remaining: Seq<usize>, produces: Seq<bool>, s: Self) -> bool {
+        true
+    }
+}
+
 /// What `iter` gives: an iterator that keeps the laws of `vstd` and comes to
 /// an end, and only CPUs that fit in a bounded set.
 #[verifier::prophetic]

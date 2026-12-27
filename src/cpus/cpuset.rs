@@ -177,13 +177,14 @@ impl CpuSet {
     }
 }
 
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 impl FromIterator<usize> for CpuSet {
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     fn from_iter<T: IntoIterator<Item = usize>>(iter: T) -> CpuSet {
-        let mut set = CpuSet::new();
-        for cpu in iter {
+        iter.into_iter().fold(CpuSet::new(), |mut set, cpu| {
             set.set(cpu);
-        }
-        set
+            set
+        })
     }
 }
 
