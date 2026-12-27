@@ -874,9 +874,9 @@ on `vstd`, the library of Verus.
 | `WrId::decode`, `WrKind::from_id` | the class of bits 40..48, and for `decode` the tag of the low 32 bits; `None` exactly when the class byte is not 1 to 4. The other bits, which `encode` leaves zero, are ignored |
 | `split_even` in `cpus/spread.rs`, the group quotas of one node | for `n < usize::MAX`: `k` parts that sum to `n` (if `k > 0`), differ by at most one, the larger ones first. No arithmetic overflow, no division by zero |
 | `apportion` in `cpus/spread.rs`, the group seats of each node | for at least as many seats as nodes, a positive total weight, and spare seats times total weight within `usize`: one count per node, each at least 1, and they sum to `seats`. No arithmetic overflow, no division by zero, no index out of bounds |
-| `CpuSet::set`, `clear` in `cpus/cpuset.rs` | for every set and every CPU number: afterwards that CPU is in the set (`set`) or not in it (`clear`), and every other CPU as before. No arithmetic overflow, no index out of bounds, no panic |
+| `CpuSet::set`, `clear` in `cpus/cpuset.rs` | for every set and every CPU number: afterwards that CPU is in the set (`set`) or not in it (`clear`), and every other CPU as before. Both keep a set bounded (below), `set` for a CPU number up to `usize::MAX - 64`. No arithmetic overflow, no index out of bounds, no panic |
 | `CpuSet::test` | true exactly when the CPU is in the set; no panic |
-| `CpuSet::new`, `is_empty`, `and`, `or`, `andnot`, `intersects` and `Debug::fmt` in `cpus/cpuset.rs` | a bare one, for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. It does not say what the result is |
+| `CpuSet::new`, `is_empty`, `and`, `or`, `andnot`, `intersects` and `Debug::fmt` in `cpus/cpuset.rs` | for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. `and`, `or` and `andnot` also keep a set bounded. Nothing else is said about the result |
 | `next_piece` in `engine/pool.rs`, the walk behind `SlotData::write_at` and `SlotData::for_each_seg` | a piece is not empty, lies inside one segment, and is exactly the next bytes of the range. So the pieces up to `None` are the range, each byte once and in order; a loop in the proof file shows it for every buffer and range. `None` comes when no byte of what is left lies in the buffer: what is left then is the part past the end. No overflow, no panic |
 
 The **run-list invariant** is `run_list` in `engine/pool/proof.rs`: no run
@@ -897,6 +897,10 @@ So a lease shares no page with any lease still held, nor with the send arena,
 which is a take that never comes back. Proof tests show this for every list,
 and that the free pages and the total are what they were before a take once
 all its runs went through `insert_run`.
+
+A `CpuSet` is **bounded** (`bounded` in `cpus/cpuset/proof.rs`) if it has no
+word past the one of CPU `usize::MAX - 64`. The number of its bits then fits in
+a `usize`.
 
 Not proven: that `check_range` turns `false` into `OutOfRange` (one `if`;
 Verus cannot read the trait), that a backend calls it, and a backend's own
@@ -920,11 +924,11 @@ the weights count CPUs. Only a group count of about 2^64 divided by the
 number of CPUs breaks a precondition: the product then overflows, and
 nothing checks for it.
 
-Not proven about `CpuSet`: what the seven functions with a bare contract
-return, such as that a `new` set is empty, which only unit tests check, and
-for `Debug::fmt` nothing does; and that there is memory for the words: `set`
-makes the set as long as the CPU number asks for. Its other functions have no
-contract.
+Not proven about `CpuSet`: which CPUs are in the sets that `new`, `and`, `or`
+and `andnot` return, such as that a `new` set is empty, nor what `is_empty` and
+`intersects` answer; only unit tests check that, and for `Debug::fmt` nothing
+does. Nor that there is memory for the words: `set` makes the set as long as the
+CPU number asks for. Its other functions have no contract.
 
 Not proven about slot data: the two loops around `next_piece`, which are to
 hand each piece on once, as it is, until `None`; the pointer operations in

@@ -28,7 +28,7 @@ impl CpuSet {
     }
 
     /// Add `cpu` to the set.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(ensures proof::added(*vstd::prelude::old(self), cpu, *final(self))))]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(ensures proof::added(*vstd::prelude::old(self), cpu, *final(self)), proof::set_keeps(*vstd::prelude::old(self), cpu, *final(self))))]
     pub fn set(&mut self, cpu: usize) {
         #[cfg(feature = "verify")]
         vstd::prelude::proof!(proof::lemma_words(cpu));
@@ -40,7 +40,7 @@ impl CpuSet {
     }
 
     /// Remove `cpu` from the set.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(ensures proof::removed(*vstd::prelude::old(self), cpu, *final(self))))]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(ensures proof::removed(*vstd::prelude::old(self), cpu, *final(self)), vstd::prelude::old(self).bounded() ==> final(self).bounded()))]
     pub fn clear(&mut self, cpu: usize) {
         #[cfg(feature = "verify")]
         vstd::prelude::proof!(proof::lemma_words(cpu));
@@ -98,7 +98,7 @@ impl CpuSet {
     }
 
     /// `self & other`.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(set => ensures self.bounded() ==> set.bounded()))]
     pub fn and(&self, other: &CpuSet) -> CpuSet {
         CpuSet {
             words: self
@@ -111,7 +111,7 @@ impl CpuSet {
     }
 
     /// `self | other`.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(set => ensures self.bounded() && other.bounded() ==> set.bounded()))]
     pub fn or(&self, other: &CpuSet) -> CpuSet {
         let mut words = vec![0u64; self.words.len().max(other.words.len())];
         #[cfg_attr(verus_only, vstd::prelude::verus_spec)]
@@ -122,7 +122,7 @@ impl CpuSet {
     }
 
     /// `self & !other`.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(set => ensures self.bounded() ==> set.bounded()))]
     pub fn andnot(&self, other: &CpuSet) -> CpuSet {
         CpuSet {
             words: self
