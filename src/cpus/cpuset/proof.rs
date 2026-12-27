@@ -1,12 +1,15 @@
 //! What Verus proves about [`CpuSet`](super::CpuSet): what `set`, `clear` and
 //! `test` do, that the word operations cannot panic or overflow, and that they
-//! keep a set short enough to count; and what it takes on trust for that. Only
-//! the feature `verify` compiles this file; `scripts/verus.sh` runs the proofs.
+//! keep a set short enough to count and to walk; and what it takes on trust for
+//! that. Only the feature `verify` compiles this file; `scripts/verus.sh` runs
+//! the proofs.
 #![allow(dead_code, reason = "only Verus reads the proof tests")]
 
 use super::CpuSet;
 use vstd::pervasive::runtime_assert;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 
@@ -29,10 +32,10 @@ pub assume_specification<T, F: FnOnce(T) -> bool>[ Option::<T>::is_some_and ](o:
 // it. It is assumed not to panic, whatever `args` holds, so check by hand each
 // `Display` and `Debug` that a proven function prints with. Now that is only
 // the `Display` of `CpuSet`: its `hi + 1` cannot wrap, because the CPU it is
-// compared with is above `hi`; nor can the CPU numbers of `iter`, because no
-// set has more words than CPU `usize::MAX` needs. The writer behind the
-// `Formatter`, which the caller picks, is trusted not to panic, too. Nothing is
-// said about the result.
+// compared with is above `hi`; nor can the number of bits in `iter`, because
+// on a 64-bit machine a set that is not `bounded` does not fit in memory. The
+// writer behind the `Formatter`, which the caller picks, is trusted not to
+// panic, too. Nothing is said about the result.
 #[verus::trusted]
 pub assume_specification<'a>[ std::fmt::Formatter::<'a>::write_fmt ](f: &mut std::fmt::Formatter<'a>, args: std::fmt::Arguments<'_>) -> std::fmt::Result
 ;
@@ -118,6 +121,27 @@ pub open spec fn counted(n: usize, words: int) -> bool {
     n <= 64 * words
 }
 
+/// What `iter` gives: an iterator that keeps the laws of `vstd` and comes to
+/// an end, and only CPUs that fit in a bounded set.
+#[verifier::prophetic]
+pub open spec fn walks<I: Iterator<Item = usize>>(cpus: I) -> bool {
+    &&& cpus.obeys_prophetic_iter_laws()
+    &&& cpus.decrease() is Some
+    &&& forall|i: int| 0 <= i < cpus.remaining().len() ==> is_cpu(#[trigger] cpus.remaining()[i])
+}
+
+impl CpuSet {
+    /// The invariant that a `for` over `iter` needs, here and in other files. A
+    /// loop knows only what its invariants say, and the type that `iter` returns
+    /// is hidden, so without this the loop forgets that the iterator keeps the
+    /// laws.
+    #[verifier::prophetic]
+    pub open spec fn walking<I: Iterator<Item = usize>>(it: vstd::std_specs::iter::VerusForLoopWrapper<I>) -> bool {
+        &&& it.iter.obeys_prophetic_iter_laws()
+        &&& walks(it.snapshot@)
+    }
+}
+
 // The proof tests. Verus derives each answer from the contracts alone. Each
 // has a twin `refute_*` with one wrong answer, which Verus must reject.
 
@@ -162,6 +186,40 @@ fn refute_test_tells_cpus_apart(set: &mut CpuSet) {
     set.set(1);
     set.clear(65);
     runtime_assert(set.test(1) && set.test(65));
+}
+
+/// Each CPU of a walk can be added to a bounded set, which stays bounded.
+fn walk_gives_cpus(set: &CpuSet) -> (copy: CpuSet)
+    requires
+        set.bounded(),
+    ensures
+        copy.bounded(),
+{
+    let mut copy = CpuSet::new();
+    for cpu in it: set.iter()
+        invariant
+            CpuSet::walking(it),
+            copy.bounded(),
+    {
+        assert(cpu <= usize::MAX - 64);
+        copy.set(cpu);
+    }
+    copy
+}
+
+// The loop is not isolated, or Verus would count it as one more verified item.
+#[cfg(pdd_refute)]
+#[verifier::loop_isolation(false)]
+fn refute_walk_gives_cpus(set: &CpuSet)
+    requires
+        set.bounded(),
+{
+    for cpu in it: set.iter()
+        invariant
+            CpuSet::walking(it),
+    {
+        assert(cpu < usize::MAX - 64);
+    }
 }
 
 } // verus!

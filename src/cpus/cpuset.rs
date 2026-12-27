@@ -20,9 +20,10 @@ pub struct CpuSet {
     words: Vec<u64>,
 }
 
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 impl CpuSet {
     /// The empty set.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(set => ensures set.bounded()))]
     pub fn new() -> CpuSet {
         CpuSet { words: Vec::new() }
     }
@@ -80,6 +81,7 @@ impl CpuSet {
     }
 
     /// Lowest CPU in the set.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(cpu => requires self.bounded(), ensures proof::is_cpu_or_none(cpu)))]
     pub fn first(&self) -> Option<usize> {
         self.iter().next()
     }
@@ -97,12 +99,9 @@ impl CpuSet {
     }
 
     /// Iterate over CPUs in the set in ascending order.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(cpus => requires self.bounded(), ensures proof::walks(cpus)))]
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.words.iter().enumerate().flat_map(|(i, &w)| {
-            (0..BITS_PER_WORD)
-                .filter(move |b| w & (1u64 << b) != 0)
-                .map(move |b| i * BITS_PER_WORD + b)
-        })
+        (0..self.words.len() * BITS_PER_WORD).filter(move |&cpu| self.test(cpu))
     }
 
     /// `self & other`.
