@@ -167,15 +167,24 @@ impl GatherBatch {
     }
 
     /// Publish `len` bytes just written at the arena tail.
+    ///
+    /// # Panics
+    ///
+    /// If `len` is more than what is left in [`Self::arena_tail`].
     #[inline]
     pub fn push_arena(&mut self, len: usize) {
         let start = self.arena_used;
+        assert!(
+            len <= self.arena_len - start,
+            "push_arena past the end of the arena"
+        );
         self.arena_used += len;
         // SAFETY: `start <= arena_len`; the pointer is within the arena.
         let ptr = unsafe { self.arena_ptr.add(start) };
-        // SAFETY: the range is this batch's own arena, which lives as long
-        // as the batch: a heap arena from `new`, or a pool region that
-        // `from_pool_arena`'s contract keeps valid and inside `buf_index`.
+        // SAFETY: the range is inside this batch's own arena, as checked
+        // above, and the arena lives as long as the batch: a heap arena
+        // from `new`, or a pool region that `from_pool_arena`'s contract
+        // keeps valid and inside `buf_index`.
         unsafe { self.push_raw(ptr, len) };
     }
 
@@ -288,6 +297,31 @@ mod tests {
         // Two arena pushes, byte-contiguous: one iovec entry.
         assert_eq!(b.iovs.len(), 1);
         assert_eq!(b.iovs[0].iov_len, 6);
+    }
+
+    #[test]
+    fn push_arena_takes_the_whole_tail() {
+        let mut b = GatherBatch::new(4096, 8);
+        b.push_arena(4000);
+        b.push_arena(96);
+        assert!(b.arena_tail().is_empty());
+        assert_eq!(b.iovs[0].iov_len, 4096);
+    }
+
+    #[test]
+    #[should_panic(expected = "past the end of the arena")]
+    fn push_arena_panics_past_the_tail() {
+        let mut b = GatherBatch::new(4096, 8);
+        b.push_arena(4000);
+        b.push_arena(97);
+    }
+
+    #[test]
+    #[should_panic(expected = "past the end of the arena")]
+    fn push_arena_panics_when_the_sum_overflows() {
+        let mut b = GatherBatch::new(4096, 8);
+        b.push_arena(4000);
+        b.push_arena(usize::MAX);
     }
 
     #[test]
