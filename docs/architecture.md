@@ -874,7 +874,9 @@ on `vstd`, the library of Verus.
 | `WrId::decode`, `WrKind::from_id` | the class of bits 40..48, and for `decode` the tag of the low 32 bits; `None` exactly when the class byte is not 1 to 4. The other bits, which `encode` leaves zero, are ignored |
 | `split_even` in `cpus/spread.rs`, the group quotas of one node | for `n < usize::MAX`: `k` parts that sum to `n` (if `k > 0`), differ by at most one, the larger ones first. No arithmetic overflow, no division by zero |
 | `apportion` in `cpus/spread.rs`, the group seats of each node | for at least as many seats as nodes, a positive total weight, and spare seats times total weight within `usize`: one count per node, each at least 1, and they sum to `seats`. No arithmetic overflow, no division by zero, no index out of bounds |
-| `CpuSet::new`, `set`, `clear`, `test`, `is_empty`, `and`, `or`, `andnot`, `intersects` and `Debug::fmt` in `cpus/cpuset.rs` | a bare one, for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. It does not say what the result is |
+| `CpuSet::set`, `clear` in `cpus/cpuset.rs` | for every set and every CPU number: afterwards that CPU is in the set (`set`) or not in it (`clear`), and every other CPU as before. No arithmetic overflow, no index out of bounds, no panic |
+| `CpuSet::test` | true exactly when the CPU is in the set; no panic |
+| `CpuSet::new`, `is_empty`, `and`, `or`, `andnot`, `intersects` and `Debug::fmt` in `cpus/cpuset.rs` | a bare one, for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. It does not say what the result is |
 | `next_piece` in `engine/pool.rs`, the walk behind `SlotData::write_at` and `SlotData::for_each_seg` | a piece is not empty, lies inside one segment, and is exactly the next bytes of the range. So the pieces up to `None` are the range, each byte once and in order; a loop in the proof file shows it for every buffer and range. `None` comes when no byte of what is left lies in the buffer: what is left then is the part past the end. No overflow, no panic |
 
 The **run-list invariant** is `run_list` in `engine/pool/proof.rs`: no run
@@ -918,10 +920,11 @@ the weights count CPUs. Only a group count of about 2^64 divided by the
 number of CPUs breaks a precondition: the product then overflows, and
 nothing checks for it.
 
-Not proven about `CpuSet`: what the ten functions return, which only unit
-tests check, and for `Debug::fmt` nothing does; and that there is memory for
-the words: `set` makes the set as long as the CPU number asks for. Its other
-functions have no contract.
+Not proven about `CpuSet`: what the seven functions with a bare contract
+return, such as that a `new` set is empty, which only unit tests check, and
+for `Debug::fmt` nothing does; and that there is memory for the words: `set`
+makes the set as long as the CPU number asks for. Its other functions have no
+contract.
 
 Not proven about slot data: the two loops around `next_piece`, which are to
 hand each piece on once, as it is, until `None`; the pointer operations in
@@ -937,8 +940,9 @@ is, that `Reverse<usize>` has a total order (`sort_by_key` asks for one), and
 that `usize::from(bool)` gives 0 or 1. It adds two in
 `cpus/cpuset/proof.rs`, for `CpuSet::test` and `Debug::fmt`: that
 `Option::is_some_and` does not panic if its closure may be called with the
-value, and that `Formatter::write_fmt` does not panic, nor any `Display` or
-`Debug` that it runs, nor the writer behind the `Formatter`. It adds one in
+value, and answers what the closure answers, or `false` for `None`; and that
+`Formatter::write_fmt` does not panic, nor any `Display` or `Debug` that it
+runs, nor the writer behind the `Formatter`. It adds one in
 `engine/pool/proof.rs`: what std documents for `binary_search_by_key` on a
 sorted slice. It also adds
 three declarations, marked `// TRUSTED:` in the same file: they show Verus the
@@ -970,6 +974,11 @@ contract, and so does a constant that a contract or a proven body names, as
 `MAX_SEGS`. Where a contract does not follow by itself, the body may call a
 lemma of the proof file, `vstd::prelude::proof!(proof::<lemma>(..));`, directly
 under `#[cfg(feature = "verify")]`. No build has code for the call.
+
+The contract of a public function cannot name a private field, such as the
+words of `CpuSet`. It names a `closed` spec function of the proof file instead,
+there `has` (this CPU is in the set), and a lemma tells the bodies what that
+means in terms of the field.
 
 `scripts/verus.sh` needs the release that `scripts/verus.env` names, and
 no rdma-core: default features are off. `scripts/verus.sh rdma` adds the
