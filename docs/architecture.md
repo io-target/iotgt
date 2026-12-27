@@ -239,8 +239,10 @@ Handshakes are rare, so one thread is enough.
 mailbox (`iotgt::uring::mailbox`):
 
 - It is a mutex-protected queue plus an eventfd doorbell.
-- The queue thread keeps a read armed on the eventfd in its ring, so a
-  doorbell wakes it even inside `io_uring_enter`.
+- The queue thread keeps a poll armed on the eventfd in its ring, so a
+  doorbell wakes it even inside `io_uring_enter`. A poll takes nothing
+  from the eventfd, so a `recv` future can be dropped at any time. Test:
+  `tests/uring_mailbox.rs`.
 - Queue-thread handles are not `Send`. Only the mailbox sender crosses
   threads.
 

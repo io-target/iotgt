@@ -2,8 +2,8 @@
 //!
 //! Senders (control thread) push onto a mutex-protected queue — control
 //! plane rate, so a mutex is fine — and ring an eventfd doorbell. The
-//! receiving queue thread keeps an async read armed on the eventfd through
-//! its ring, so a doorbell CQE wakes it even while parked in
+//! receiving queue thread keeps a poll armed on the eventfd through its
+//! ring, so a doorbell CQE wakes it even while parked in
 //! `io_uring_enter`.
 
 use std::collections::VecDeque;
@@ -22,8 +22,8 @@ struct Queue<T> {
 
 struct Shared<T> {
     queue: Mutex<Queue<T>>,
-    /// The eventfd, in its own `Arc` so each doorbell read's slab entry can
-    /// hold it open until the read's terminal CQE (see [`SharedFd`]).
+    /// The eventfd, in its own `Arc` so each doorbell poll's slab entry can
+    /// hold it open until the poll's terminal CQE (see [`SharedFd`]).
     doorbell: Arc<OwnedFd>,
 }
 
@@ -73,7 +73,6 @@ impl<T: Send> MailboxSender<T> {
 /// Receiving half; lives on the queue thread.
 pub struct Mailbox<T> {
     shared: Arc<Shared<T>>,
-    read_buf: Option<Box<[u8]>>,
 }
 
 impl<T> std::fmt::Debug for Mailbox<T> {
@@ -96,19 +95,28 @@ impl<T> Mailbox<T> {
     }
 
     /// Await the next message, sleeping on the ring while idle.
+    ///
+    /// Cancellation safe: a future dropped before it is ready has taken no
+    /// message, and the next `recv` still sees every message sent.
     pub async fn recv(&mut self) -> io::Result<T> {
         loop {
             if let Some(value) = self.try_recv() {
                 return Ok(value);
             }
-            // Arm the doorbell read *after* the empty check: a send racing
-            // with us leaves the eventfd counter non-zero, so the read
-            // completes immediately and we re-check.
-            let buf = self.read_buf.take().expect("mailbox read buffer leaked");
+            // Arm the poll *after* the empty check: a send racing with us
+            // leaves the eventfd counter non-zero, so the poll completes
+            // immediately and we re-check. A poll, not a read: one whose
+            // future was dropped can still complete, and as a read it would
+            // take the doorbell that the next `recv` waits for.
             let doorbell = SharedFd::from_arc(Arc::clone(&self.shared.doorbell));
-            let (result, buf) = crate::uring::ops::read_at(&doorbell, buf, 0)?.await;
-            self.read_buf = Some(buf);
-            result?;
+            crate::uring::ops::poll_add(&doorbell, libc::POLLIN as u32)?.await?;
+            let mut count: u64 = 0;
+            // SAFETY: valid eventfd, valid 8-byte destination. The eventfd is
+            // non-blocking, and the only failure is an already empty counter;
+            // the result is intentionally ignored.
+            unsafe {
+                libc::read(doorbell.as_raw_fd(), (&raw mut count).cast(), 8);
+            }
         }
     }
 }
@@ -136,7 +144,7 @@ impl<T> Drop for Mailbox<T> {
 pub fn mailbox<T: Send>() -> io::Result<(MailboxSender<T>, Mailbox<T>)> {
     // SAFETY: plain eventfd creation; the fd is immediately wrapped in
     // OwnedFd on the success path.
-    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -153,9 +161,6 @@ pub fn mailbox<T: Send>() -> io::Result<(MailboxSender<T>, Mailbox<T>)> {
         MailboxSender {
             shared: Arc::clone(&shared),
         },
-        Mailbox {
-            shared,
-            read_buf: Some(vec![0u8; 8].into_boxed_slice()),
-        },
+        Mailbox { shared },
     ))
 }
