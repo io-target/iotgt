@@ -1,9 +1,12 @@
 //! Cross-thread doorbell: a sender must wake a queue thread parked inside
 //! io_uring_enter.
 
+use std::io;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use iotgt::uring::{QueueRuntime, RingConfig, mailbox::mailbox};
+use iotgt::uring::{QueueRuntime, RingConfig, mailbox::mailbox, ops};
 
 #[test]
 fn send_wakes_parked_runtime() {
@@ -60,4 +63,52 @@ fn dropping_mailbox_drops_queued_messages() {
     assert_eq!(std::sync::Arc::strong_count(&a), 2);
     drop(rx);
     assert_eq!(std::sync::Arc::strong_count(&a), 1);
+}
+
+/// Poll `recv` once; the mailbox is empty.
+fn assert_pending(recv: Pin<&mut impl Future<Output = io::Result<u32>>>) {
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(recv.poll(&mut cx).is_pending());
+}
+
+/// A `recv` dropped while it waits, as the losing arm of a `select!` is,
+/// takes nothing with it: the next one still sees its doorbell.
+#[test]
+fn recv_after_a_dropped_recv_is_woken() {
+    let (tx, mut rx) = mailbox::<u32>().unwrap();
+    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+    rt.block_on(async move {
+        // Dropped before its wait reached the kernel, and after.
+        for (i, in_kernel) in [(1, false), (2, true)] {
+            {
+                let mut dropped = pin!(rx.recv());
+                assert_pending(dropped.as_mut());
+                if in_kernel {
+                    ops::sleep(Duration::from_millis(1)).unwrap().await.unwrap();
+                }
+            }
+            let mut recv = pin!(rx.recv());
+            assert_pending(recv.as_mut());
+            // The dropped wait is still in the kernel in the second round.
+            tx.send(i).unwrap();
+            // Hangs if the dropped one took the doorbell.
+            assert_eq!(recv.await.unwrap(), i);
+        }
+    });
+}
+
+#[test]
+fn recv_works_after_one_that_could_not_submit() {
+    let (tx, mut rx) = mailbox::<u32>().unwrap();
+    // No reactor on this thread yet.
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(pin!(rx.recv()).poll(&mut cx), Poll::Ready(Err(_))));
+
+    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+    rt.block_on(async move {
+        let mut recv = pin!(rx.recv());
+        assert_pending(recv.as_mut());
+        tx.send(1).unwrap();
+        assert_eq!(recv.await.unwrap(), 1);
+    });
 }
