@@ -23,11 +23,12 @@ impl AlignedBuf {
     // of the size and alignment of the layout, zeroed, or null, and null
     // panics here, as does a size that no layout can have. So the buffer is
     // `len` rounded up to `BUF_ALIGN` bytes, at least one page, and valid
-    // until the drop. This leaves out a `len` in the last page below
-    // `usize::MAX`, which rounding up overflows.
-    // `zeroed_is_aligned_and_rounds_up` runs it.
+    // until the drop. `zeroed_is_aligned_and_rounds_up` runs it.
     pub fn zeroed(len: usize) -> AlignedBuf {
-        let size = len.next_multiple_of(BUF_ALIGN).max(BUF_ALIGN);
+        let size = len
+            .checked_next_multiple_of(BUF_ALIGN)
+            .expect("valid layout")
+            .max(BUF_ALIGN);
         let layout = Layout::from_size_align(size, BUF_ALIGN).expect("valid layout");
         // SAFETY: non-zero size, valid layout; null checked below.
         let ptr = unsafe { alloc_zeroed(layout) };
@@ -88,5 +89,11 @@ mod tests {
             assert_eq!(buf.as_ptr() as usize % BUF_ALIGN, 0);
             assert!(buf.iter().all(|&b| b == 0));
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "valid layout")]
+    fn zeroed_panics_when_rounding_overflows() {
+        AlignedBuf::zeroed(usize::MAX);
     }
 }
