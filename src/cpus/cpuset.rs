@@ -184,6 +184,8 @@ impl CpuSet {
 impl CpuSet {
     /// Parse the sysfs cpulist format, e.g. `"0-3,8,10-11"`. An empty
     /// (or whitespace-only) string is the empty set.
+    // TRUSTED: parses text, with `str` functions that Verus cannot read. Unit
+    // tests check what it returns.
     pub fn from_cpulist(s: &str) -> io::Result<CpuSet> {
         let bad = |part: &str| {
             io::Error::new(

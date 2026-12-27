@@ -52,7 +52,7 @@ found=$(verus --version 2>&1) || true
 #   it, a contract, `// MODEL: <Model>.<Action>` or `// TRUSTED: <why>`. No
 #   `cfg` stands there with a contract: Verus might not read that function.
 # - A model marker names a definition of a model whose traces are replayed.
-whole=()
+whole=(src/cpus)
 gate() {
     local at marker model action tla
     : >"$models"

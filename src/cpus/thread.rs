@@ -4,12 +4,14 @@
 use crate::cpus::CpuSet;
 
 /// Kernel thread id of the calling thread.
+// TRUSTED: calls the OS: only `gettid`.
 pub fn current_tid() -> i32 {
     // SAFETY: gettid has no preconditions and cannot fail.
     unsafe { libc::gettid() }
 }
 
 /// Current thread's CPU affinity (see [`cpus_of`]).
+// TRUSTED: calls the OS, through `cpus_of`.
 pub fn current_cpus() -> String {
     cpus_of(0)
 }
@@ -18,6 +20,8 @@ pub fn current_cpus() -> String {
 /// ("3", "0-3,8"), "*" when the mask covers every online CPU, "?" if the
 /// query fails. Reads the *live* affinity, so it reflects any re-pinning
 /// done after the thread started.
+// TRUSTED: calls the OS: `sched_getaffinity`, whose mask it reads, and
+// `sysconf`. The cpulist is made by the `Display` of `CpuSet`.
 pub fn cpus_of(tid: i32) -> String {
     // SAFETY: a zeroed cpu_set_t is a valid value for the call to
     // overwrite; sched_getaffinity writes within size_of::<cpu_set_t>().
