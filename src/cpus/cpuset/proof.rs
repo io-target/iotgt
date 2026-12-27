@@ -1,7 +1,7 @@
 //! What Verus proves about [`CpuSet`](super::CpuSet): what `set`, `clear` and
-//! `test` do, and that the word operations cannot panic or overflow; and what
-//! it takes on trust for that. Only the feature `verify` compiles this file;
-//! `scripts/verus.sh` runs the proofs.
+//! `test` do, that the word operations cannot panic or overflow, and that they
+//! keep a set short enough to count; and what it takes on trust for that. Only
+//! the feature `verify` compiles this file; `scripts/verus.sh` runs the proofs.
 #![allow(dead_code, reason = "only Verus reads the proof tests")]
 
 use super::CpuSet;
@@ -88,6 +88,24 @@ pub(super) proof fn lemma_words(cpu: usize)
         assert(((w & !(1u64 << a)) & (1u64 << b) != 0) == (b != a && w & (1u64 << b) != 0)) by (bit_vector)
             requires a < 64, b < 64;
     }
+}
+
+impl CpuSet {
+    /// The set has no word past the one of CPU `usize::MAX - 64`, so the
+    /// number of its bits fits in a `usize`.
+    pub open(super) spec fn bounded(&self) -> bool {
+        self.words.len() <= usize::MAX / 64
+    }
+}
+
+/// A set that is bounded can hold `cpu`.
+pub open spec fn is_cpu(cpu: usize) -> bool {
+    cpu <= usize::MAX - 64
+}
+
+/// `new` is bounded if `old` was and `cpu` fits in a bounded set.
+pub open spec fn set_keeps(old: CpuSet, cpu: usize, new: CpuSet) -> bool {
+    old.bounded() && is_cpu(cpu) ==> new.bounded()
 }
 
 // The proof tests. Verus derives each answer from the contracts alone. Each
