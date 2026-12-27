@@ -97,7 +97,58 @@ and 4 are worth doing before the next frontend starts.
 Not friction: in-order replies are a property of the blk test
 protocol. NBD echoes cookies and needs no reorder step.
 
-## 4. Where this came from
+## 4. Formal verification
+
+What is proven and modelled today is in
+[`architecture.md`](architecture.md) §1.1 and §11.1. These are the next
+targets, in order. The plan and its decisions are in
+[#49](https://github.com/io-target/iotgt/issues/49).
+
+The order follows one rule: arithmetic that reaches `unsafe` first, then
+state machines whose bugs span several calls; of two that rank the same,
+the cheaper one first. Targets 1 and 8 stand outside that rule: each
+makes a module **proved whole**. In such a module every function has a
+Verus contract, a marker that names the TLA+ model which covers it, or a
+`// TRUSTED: <why>` comment, and `scripts/verus.sh` checks that. A model
+marker counts only for a model with trace replay.
+
+| # | Target | Tool | What it is to state | Stays trusted | Status |
+|---|--------|------|---------------------|---------------|--------|
+| 1 | `cpus` proved whole, and the gate that checks it | Verus | no panic and no overflow in every function Verus can read; for `set`, `clear` and `test` also which CPUs are in the set, if that can be said with `CpuSet::words` private | what parses text or calls the OS: `from_cpulist`, `topology.rs`, `thread.rs` | [#58](https://github.com/io-target/iotgt/issues/58) |
+| 2 | `uring/sendbatch.rs`: `fits`, `arena_tail`, `push_arena`, `advance_iovecs` | Verus | the bytes used never exceed the arena; the walk over a short send stays inside each iovec entry | `libc::iovec`, the pointer step | open; see [#59](https://github.com/io-target/iotgt/issues/59) |
+| 3 | `rdma/wr.rs`: `fill_sges`, `post_sge_runs` | Verus | each length fits its segment, the lengths sum to the request, and the remote address does not wrap | `ibv_sge` | open. No test runs these two |
+| 4 | `uring/bufring.rs`: the buffer offset, the ring slot index, the size of a buffer | Verus | offset and index stay in range, and the size fits its `u32` | the pointer step | open; see [#60](https://github.com/io-target/iotgt/issues/60) |
+| 5 | `stream`: what is left of a chunk in `fill_bid`, the arena split in `StreamSender::new`; the resume loop of `read_direct_vectored` shares its walk with target 2 | Verus | offsets stay inside the chunk and the arena | the length the kernel reports | open |
+| 6 | Trace replay for `src/queue/Teardown.model`, from a new recording test at the model's size | TLA+ | a recorded teardown is a behaviour of the model, and a falsified one is refused | - | open |
+| 7 | A model of the buffer ring, with replay from its unit tests | TLA+ | no buffer goes back to the kernel while a write still reads it, and no wait for a buffer misses its wake-up | the kernel's side of the ring | open |
+| 8 | `engine` proved whole | Verus, model markers | every function has one of the three; the slot methods take markers, not a Verus contract on the transitions | to be sketched once 1 and 6 are done | open; waits for 1 and 6 |
+| 9 | A model of the mailbox | TLA+ | no message is left while the receiver sleeps | the eventfd | open; see [#61](https://github.com/io-target/iotgt/issues/61) |
+| 10 | A model of the RDMA CM listener | TLA+ | no event is taken and then lost, and no id is destroyed with an event unacked | librdmacm; its traces need an rxe device | open |
+
+Rules for all of them:
+
+- Code behind a `Cell` or `RefCell` is proven the way the pool was: the
+  logic moves into a plain function that the method calls. Facts that
+  hold from one call to the next are for a TLA+ model. The cell types of
+  `vstd` are not used: they would make `vstd` a dependency of every
+  build.
+- A target may move shipped code, but not make it slower: only into a
+  function the compiler can inline, with no new allocation, lock, atomic
+  or branch on the IO path. A change to a data structure or a loop needs
+  a measured fio run in `iotgt-nvme` before and after. `cpus` is not on
+  the IO path.
+- Not targets: `rdma/stats.rs`, `uring/fixed.rs` and `uring/ops.rs`. None
+  has arithmetic that reaches `unsafe`.
+
+What each target would cost, with sources, is in
+[`docs/research/verification-targets.md`](https://github.com/io-target/iotgt/blob/research/verification-targets/docs/research/verification-targets.md)
+on the branch `research/verification-targets`. The fourth column is a
+sketch from reading the code: no contract of targets 2 to 10 was tried
+in Verus yet. Known risks for target 1: a `for` over `CpuSet::iter`
+fails in Verus for a reason not yet found, and the route to a contract
+over the private field is untried.
+
+## 5. Where this came from
 
 This crate was cut from
 [`io-target/ioutgt`](https://github.com/io-target/ioutgt) at commit
