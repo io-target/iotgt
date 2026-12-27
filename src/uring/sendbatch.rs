@@ -148,8 +148,9 @@ impl GatherBatch {
     /// `iovs_need` (unmerged) iovec entries?
     #[inline]
     pub fn fits(&self, arena_need: usize, iovs_need: usize) -> bool {
-        self.arena_used + arena_need <= self.arena_len
-            && self.iovs.len() + iovs_need <= self.iov_cap
+        // `push_raw` can take `iovs` past `iov_cap`: `iov_cap - len` could underflow.
+        arena_need <= self.arena_len - self.arena_used
+            && self.iovs.len().saturating_add(iovs_need) <= self.iov_cap
     }
 
     /// Unused arena to encode the next header piece into.
@@ -322,6 +323,31 @@ mod tests {
         let mut b = GatherBatch::new(4096, 8);
         b.push_arena(4000);
         b.push_arena(usize::MAX);
+    }
+
+    #[test]
+    fn fits_up_to_what_is_left() {
+        let mut b = GatherBatch::new(4096, 2);
+        b.push_arena(4);
+        assert!(b.fits(4092, 1));
+        assert!(!b.fits(4093, 1));
+        assert!(!b.fits(4092, 2));
+    }
+
+    #[test]
+    fn fits_refuses_a_need_whose_sum_overflows() {
+        let mut b = GatherBatch::new(4096, 2);
+        b.push_arena(4);
+        assert!(!b.fits(usize::MAX, 0));
+        assert!(!b.fits(0, usize::MAX));
+    }
+
+    #[test]
+    fn nothing_fits_past_the_iovec_cap() {
+        let mut b = GatherBatch::new(4096, 0);
+        // `push_raw` does not enforce the cap.
+        b.push_arena(4);
+        assert!(!b.fits(0, 0));
     }
 
     #[test]
