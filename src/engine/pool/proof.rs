@@ -1235,14 +1235,30 @@ proof fn lemma_scattered_rest(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, n
     }
 }
 
-proof fn lemma_scattered_pages(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>)
+/// A page of the lease was free.
+proof fn lemma_scattered_was_free(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>)
     requires
         run_list(o, u32::MAX as int),
         scattered(o, pages, runs, n, new),
         lies_in(o, runs.take(n)),
     ensures
-        free_pages(runs.take(n)).subset_of(free_pages(o)),
-        free_pages(new) == free_pages(o).difference(free_pages(runs.take(n))),
+        forall|p: int| #![auto] has_page(runs.take(n), p) ==> has_page(o, p),
+{
+    let lease = runs.take(n);
+    assert forall|p: int| has_page(lease, p) implies has_page(o, p) by {
+        let k = choose|k: int| 0 <= k < lease.len() && in_run(#[trigger] lease[k], p);
+        assert(in_run(o[k], p));
+    }
+}
+
+/// A page that is still free was free, and is not in the lease.
+proof fn lemma_scattered_kept(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>)
+    requires
+        run_list(o, u32::MAX as int),
+        scattered(o, pages, runs, n, new),
+        lies_in(o, runs.take(n)),
+    ensures
+        forall|p: int| #![auto] has_page(new, p) ==> has_page(o, p) && !has_page(runs.take(n), p),
 {
     let lease = runs.take(n);
     let last = runs[n - 1].len;
@@ -1252,10 +1268,6 @@ proof fn lemma_scattered_pages(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, 
     assert(new == cut(tail, 0, last));
     lemma_skip_list(o, n - 1, u32::MAX as int);
     lemma_cut_pages(tail, 0, last);
-    assert forall|p: int| has_page(lease, p) implies has_page(o, p) by {
-        let k = choose|k: int| 0 <= k < lease.len() && in_run(#[trigger] lease[k], p);
-        assert(in_run(o[k], p));
-    }
     assert forall|p: int| has_page(new, p) implies has_page(o, p) && !has_page(lease, p) by {
         assert(has_page(tail, p) && !in_run(took, p));
         let a = choose|a: int| 0 <= a < tail.len() && in_run(#[trigger] tail[a], p);
@@ -1270,6 +1282,25 @@ proof fn lemma_scattered_pages(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, 
             }
         }
     }
+}
+
+/// A free page that is not in the lease is still free.
+proof fn lemma_scattered_left(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>)
+    requires
+        run_list(o, u32::MAX as int),
+        scattered(o, pages, runs, n, new),
+        lies_in(o, runs.take(n)),
+    ensures
+        forall|p: int| #![auto] has_page(o, p) && !has_page(runs.take(n), p) ==> has_page(new, p),
+{
+    let lease = runs.take(n);
+    let last = runs[n - 1].len;
+    let tail = o.skip(n - 1);
+    let took = Run { start: o[n - 1].start, len: last };
+    assert(lease[n - 1] == took);
+    assert(new == cut(tail, 0, last));
+    lemma_skip_list(o, n - 1, u32::MAX as int);
+    lemma_cut_pages(tail, 0, last);
     assert forall|p: int| has_page(o, p) && !has_page(lease, p) implies has_page(new, p) by {
         let a = choose|a: int| 0 <= a < o.len() && in_run(#[trigger] o[a], p);
         if a < n - 1 {
@@ -1282,7 +1313,21 @@ proof fn lemma_scattered_pages(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, 
             assert(!in_run(lease[n - 1], p));
         }
     }
-    assert(free_pages(new) =~= free_pages(o).difference(free_pages(lease)));
+}
+
+proof fn lemma_scattered_pages(o: Seq<Run>, pages: u32, runs: Seq<Run>, n: int, new: Seq<Run>)
+    requires
+        run_list(o, u32::MAX as int),
+        scattered(o, pages, runs, n, new),
+        lies_in(o, runs.take(n)),
+    ensures
+        free_pages(runs.take(n)).subset_of(free_pages(o)),
+        free_pages(new) == free_pages(o).difference(free_pages(runs.take(n))),
+{
+    lemma_scattered_was_free(o, pages, runs, n, new);
+    lemma_scattered_kept(o, pages, runs, n, new);
+    lemma_scattered_left(o, pages, runs, n, new);
+    assert(free_pages(new) =~= free_pages(o).difference(free_pages(runs.take(n))));
 }
 
 /// Every insertion of `insert_run` gives the run back as `released` says.
