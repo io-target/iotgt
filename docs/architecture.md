@@ -1003,7 +1003,11 @@ proofs in `src/rdma`, and needs rdma-core. Each passes only if
 1. the trust gate holds: there is no `assume` or `admit`; every other
    assumption is in a proof file, with a `// TRUSTED: <why>` comment
    directly above it; and neither the feature `verify` nor `verus_only`
-   changes a body. Verus itself refuses an `external_body`,
+   changes a body. In shipped code the two marks of a trusted function,
+   `verus::trusted` and `verifier::external_body`, pass only directly under
+   such a comment, too: with both, a proven function may call it although
+   Verus does not read its body. The gate first checks itself, on samples
+   that it must refuse. Verus itself refuses an `external_body`,
    `assume_specification` or axiom that is not marked `#[verus::trusted]`;
 2. every proof holds;
 3. Verus rejects every twin that the run builds.
