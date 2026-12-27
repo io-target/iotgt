@@ -878,6 +878,7 @@ on `vstd`, the library of Verus.
 | `CpuSet::test` | true exactly when the CPU is in the set; no panic |
 | `CpuSet::new`, `is_empty`, `and`, `or`, `andnot`, `intersects` and `Debug::fmt` in `cpus/cpuset.rs` | for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. `new` gives a bounded set (below); `and`, `or` and `andnot` keep a set bounded. Nothing else is said about the result |
 | `CpuSet::weight`, `iter`, `first` and `last` in `cpus/cpuset.rs` | for a bounded set (below): no arithmetic overflow, no panic. The walk of `iter` comes to an end, and a CPU that `iter`, `first` or `last` gives is at most `usize::MAX - 64`, so it can be added to a set that stays bounded. Not said: which CPUs come, in which order, and that `weight` is their count |
+| `from_iter` of `CpuSet` in `cpus/cpuset.rs` | a bare one, for every iterator: no arithmetic overflow, no index out of bounds, no panic of its own. Nothing is said about the set, not even that it is bounded |
 | `next_piece` in `engine/pool.rs`, the walk behind `SlotData::write_at` and `SlotData::for_each_seg` | a piece is not empty, lies inside one segment, and is exactly the next bytes of the range. So the pieces up to `None` are the range, each byte once and in order; a loop in the proof file shows it for every buffer and range. `None` comes when no byte of what is left lies in the buffer: what is left then is the part past the end. No overflow, no panic |
 
 The **run-list invariant** is `run_list` in `engine/pool/proof.rs`: no run
