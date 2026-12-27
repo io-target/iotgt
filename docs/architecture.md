@@ -874,6 +874,7 @@ on `vstd`, the library of Verus.
 | `WrId::decode`, `WrKind::from_id` | the class of bits 40..48, and for `decode` the tag of the low 32 bits; `None` exactly when the class byte is not 1 to 4. The other bits, which `encode` leaves zero, are ignored |
 | `split_even` in `cpus/spread.rs`, the group quotas of one node | for every `n`: `k` parts that sum to `n` (if `k > 0`), differ by at most one, the larger ones first. No arithmetic overflow, no division by zero |
 | `apportion` in `cpus/spread.rs`, the group seats of each node | for at least as many seats as nodes, a positive total weight, and spare seats times total weight within `usize`: one count per node, each at least 1, and they sum to `seats`. No arithmetic overflow, no division by zero, no index out of bounds |
+| `spread_cpus` and `pack_whole_nodes` in `cpus/spread.rs` | exactly `ngroups` groups. For `spread_cpus`, group count times node count times the CPU numbers that the possible mask has room for must fit in a `usize`; it then keeps the preconditions of all that it calls. No overflow, no index out of bounds, no panic. Not which CPUs a group gets |
 | `fill_order` and `pack_node` in `cpus/spread.rs` | for a bounded node (below): `pack_node` returns `seats` groups. In both no overflow, no index out of bounds, no panic: the quotas always have room for the next CPU. Not which CPUs a group gets |
 | `CpuSet::set`, `clear` in `cpus/cpuset.rs` | for every set and every CPU number: afterwards that CPU is in the set (`set`) or not in it (`clear`), and every other CPU as before. Both keep a set bounded (below), `set` for a CPU number up to `usize::MAX - 64`. No arithmetic overflow, no index out of bounds, no panic |
 | `CpuSet::test` | true exactly when the CPU is in the set; no panic |
@@ -931,13 +932,12 @@ each run of a lease into its segment; and `free_segs` turns each segment of a
 lease back into its run, gives it to `insert_run` once, and moves the counter
 by its pages. A unit test compares the counter with the runs.
 
-Not proven either: that `apportion` follows the weights (the largest
-remainder first is only tested), and that the callers keep the
-preconditions, because Verus does not read them. `spread_cpus` calls
-`apportion` only with at least as many groups as nodes, no node is empty, and
-the weights count CPUs. Only a group count of about 2^64 divided by the
-number of CPUs breaks a precondition: the product then overflows, and
-nothing checks for it.
+Not proven about the grouping: that `apportion` follows the weights (the
+largest remainder first is only tested); that the groups are disjoint, cover
+every possible CPU and respect the nodes, which unit tests check; and that the
+harness, which Verus does not read, keeps the precondition of `spread_cpus`.
+Only an IO thread count of about 2^64 divided by nodes times CPUs breaks it: a
+sum or product may then overflow, and nothing checks for it.
 
 Not proven about `CpuSet`: what the table leaves out, which only unit tests
 check, and for `Debug::fmt` nothing does; that the iterator given to

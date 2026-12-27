@@ -6,6 +6,7 @@
 #![allow(dead_code, reason = "only Verus reads the proof tests")]
 
 use super::CpuSet;
+use crate::cpus::{CpuTopology, spread_cpus};
 use vstd::pervasive::runtime_assert;
 use vstd::prelude::*;
 #[cfg(verus_only)]
@@ -325,6 +326,39 @@ fn refute_after_goes_up(set: CpuSet) {
     if let Some(next) = set.after(7) {
         runtime_assert(next == 7);
     }
+}
+
+fn two_groups_of_one_node() {
+    let node = CpuSet { words: vec![0b1111] };
+    let topo = CpuTopology {
+        nr_cpu_ids: 4,
+        possible: node.clone(),
+        present: node.clone(),
+        online: node.clone(),
+        node_to_cpus: vec![node],
+        sibling: Vec::new(),
+        cluster: Vec::new(),
+    };
+    assert(2 * 1 * 64 <= usize::MAX);
+    let groups = spread_cpus(2, &topo);
+    runtime_assert(groups.len() == 2);
+}
+
+#[cfg(pdd_refute)]
+fn refute_two_groups_of_one_node() {
+    let node = CpuSet { words: vec![0b1111] };
+    let topo = CpuTopology {
+        nr_cpu_ids: 4,
+        possible: node.clone(),
+        present: node.clone(),
+        online: node.clone(),
+        node_to_cpus: vec![node],
+        sibling: Vec::new(),
+        cluster: Vec::new(),
+    };
+    assert(2 * 1 * 64 <= usize::MAX);
+    let groups = spread_cpus(2, &topo);
+    runtime_assert(groups.len() == 1);
 }
 
 } // verus!

@@ -1,6 +1,6 @@
-//! What Verus proves about [`split_even`](super::split_even) and
-//! [`apportion`](super::apportion). Only the feature `verify` compiles this
-//! file; `scripts/verus.sh` runs the proofs.
+//! What Verus proves about the grouping, from
+//! [`spread_cpus`](super::spread_cpus) down. Only the feature `verify` compiles
+//! this file; `scripts/verus.sh` runs the proofs.
 #![allow(dead_code, reason = "only Verus reads the proof tests")]
 
 use std::cmp::Reverse;
@@ -522,6 +522,163 @@ pub proof fn lemma_quotas(present: Vec<usize>, order: Vec<usize>)
         let k = quota@.len() as int;
         assert(a / k < b / k || (a / k == b / k && a % k <= b % k)) by (nonlinear_arith)
             requires 0 <= a <= b, k > 0;
+    }
+}
+
+/// `ngroups` groups can be made of `topo`: the group count times the node
+/// count times the room of the possible mask, which is a multiple of 64, fits
+/// in a `usize`. So the weights can be summed and apportioned.
+pub open spec fn can_spread(ngroups: usize, topo: &super::CpuTopology) -> bool {
+    ngroups * topo.node_to_cpus@.len() * topo.possible.span() <= usize::MAX
+}
+
+/// `nodes` holds those of the first `i` nodes that have a possible CPU,
+/// each clipped to the possible mask.
+pub open spec fn clipped(nodes: Vec<super::CpuSet>, topo: &super::CpuTopology, i: int) -> bool {
+    &&& nodes@.len() <= i <= topo.node_to_cpus@.len()
+    &&& forall|k: int| 0 <= k < nodes@.len() ==> (#[trigger] nodes@[k]).within(topo.possible) && !nodes@[k].none()
+}
+
+/// `weights` holds a weight for each of the first `i` nodes, none above
+/// the room of the possible mask.
+pub open spec fn weighed(weights: Vec<usize>, nodes: Vec<super::CpuSet>, topo: &super::CpuTopology, i: int) -> bool {
+    &&& clipped(nodes, topo, topo.node_to_cpus@.len() as int)
+    &&& topo.possible.bounded()
+    &&& weights@.len() == i
+    &&& forall|k: int| 0 <= k < i ==> #[trigger] weights@[k] <= topo.possible.span()
+}
+
+/// A node has a weight.
+pub open spec fn some_weight(weights: Vec<usize>) -> bool {
+    exists|k: int| 0 <= k < weights@.len() && weights@[k] > 0
+}
+
+/// No weight is zero.
+pub open spec fn positive(weights: Vec<usize>) -> bool {
+    forall|k: int| 0 <= k < weights@.len() ==> #[trigger] weights@[k] > 0
+}
+
+/// Each node can be packed, and has its seats.
+pub open spec fn seating(nodes: Vec<super::CpuSet>, seats: Vec<usize>, topo: &super::CpuTopology) -> bool {
+    &&& nodes@.len() == seats@.len()
+    &&& forall|k: int| 0 <= k < nodes@.len() ==> (#[trigger] nodes@[k]).bounded()
+}
+
+/// The first `i` nodes are packed into the seats they got.
+pub open spec fn seated_so_far(groups: Vec<super::CpuSet>, seats: Vec<usize>, ngroups: usize, i: int) -> bool {
+    groups@.len() + sum_from(seats@, i) == ngroups == sum(seats@)
+}
+
+/// Whole nodes can be packed into `ngroups` groups: there is a group, a
+/// weight for each node, and the node count times any weight fits in a
+/// `usize`, so no load overflows.
+pub open spec fn can_pack(ngroups: usize, nodes: &[super::CpuSet], weights: &[usize]) -> bool {
+    &&& ngroups > 0
+    &&& nodes@.len() == weights@.len()
+    &&& forall|k: int| 0 <= k < weights@.len() ==> weights@.len() * #[trigger] weights@[k] <= usize::MAX
+}
+
+/// `key` sorts node `i` by its weight, the heaviest first, then by index.
+pub open spec fn is_weight_key(key: (Reverse<usize>, usize), i: usize, weights: &[usize]) -> bool {
+    key == (Reverse(weights@[i as int]), i)
+}
+
+/// `g` is a group.
+pub open spec fn is_group(g: usize, loads: Vec<usize>, ngroups: usize) -> bool {
+    g < ngroups == loads@.len()
+}
+
+/// What a load can be at most after `i` nodes: `i` times the largest weight
+/// that fits with the node count.
+pub open spec fn load_cap(weights: &[usize], i: int) -> int {
+    i * (usize::MAX as int / weights@.len() as int)
+}
+
+/// The first `i` nodes of `order` are packed: no load is above `i` times the
+/// largest weight that fits with the node count.
+pub open spec fn loading(loads: Vec<usize>, groups: Vec<super::CpuSet>, ngroups: usize, nodes: &[super::CpuSet], weights: &[usize], order: Vec<usize>, i: int) -> bool {
+    &&& can_pack(ngroups, nodes, weights)
+    &&& indices(order, weights)
+    &&& loads@.len() == groups@.len() == ngroups
+    &&& 0 <= i <= order@.len()
+    &&& forall|g: int| 0 <= g < loads@.len() ==> #[trigger] loads@[g] <= load_cap(weights, i)
+}
+
+/// A load has room for the weight of node `i`.
+pub proof fn lemma_load(weights: &[usize], i: usize)
+    requires
+        i < weights@.len(),
+        weights@.len() * weights@[i as int] <= usize::MAX,
+    ensures
+        forall|k: int| 0 <= k < weights@.len() ==> #[trigger] load_cap(weights, k) + weights@[i as int] <= load_cap(weights, k + 1) <= usize::MAX,
+{
+    let (n, w, max) = (weights@.len() as int, weights@[i as int] as int, usize::MAX as int);
+    assert(w <= max / n) by (nonlinear_arith)
+        requires n > 0, n * w <= max;
+    assert forall|k: int| 0 <= k < n implies #[trigger] load_cap(weights, k) + w <= load_cap(weights, k + 1) <= max by {
+        assert((k + 1) * (max / n) <= n * (max / n) <= max) by (nonlinear_arith)
+            requires 0 <= k < n, max >= 0;
+        assert((k + 1) * (max / n) == k * (max / n) + max / n) by (nonlinear_arith);
+    }
+}
+
+proof fn lemma_sum_at_most(s: Seq<usize>, cap: nat, i: int)
+    requires
+        0 <= i <= s.len(),
+        forall|k: int| 0 <= k < s.len() ==> #[trigger] s[k] <= cap,
+    ensures
+        sum_from(s, i) <= (s.len() - i) * cap,
+    decreases s.len() - i,
+{
+    if i < s.len() {
+        lemma_sum_at_most(s, cap, i + 1);
+        assert((s.len() - i) * cap == (s.len() - (i + 1)) * cap + cap) by (nonlinear_arith);
+    } else {
+        assert((s.len() - i) * cap == 0) by (nonlinear_arith)
+            requires i == s.len();
+    }
+}
+
+/// There is a node, so the room of the possible mask fits in a `usize`:
+/// each node is bounded.
+pub proof fn lemma_bounded(ngroups: usize, topo: &super::CpuTopology, nodes: Vec<super::CpuSet>)
+    requires
+        can_spread(ngroups, topo),
+        ngroups > 0,
+        nodes@.len() > 0,
+        clipped(nodes, topo, topo.node_to_cpus@.len() as int),
+    ensures
+        forall|w: Vec<usize>| w@.len() == 0 ==> #[trigger] weighed(w, nodes, topo, 0),
+{
+    let (g, n, cap) = (ngroups as int, topo.node_to_cpus@.len() as int, topo.possible.span() as int);
+    assert(cap <= g * n * cap) by (nonlinear_arith)
+        requires g >= 1, n >= 1, cap >= 0;
+}
+
+/// The weights can be apportioned, or packed as whole nodes.
+pub proof fn lemma_weights(ngroups: usize, topo: &super::CpuTopology, nodes: Vec<super::CpuSet>, weights: Vec<usize>)
+    requires
+        can_spread(ngroups, topo),
+        ngroups > 0,
+        nodes@.len() > 0,
+        weighed(weights, nodes, topo, nodes@.len() as int),
+        some_weight(weights) || positive(weights),
+    ensures
+        seating(nodes, weights, topo),
+        forall|n: &[super::CpuSet], w: &[usize]| n@ == nodes@ && w@ == weights@ ==> #[trigger] can_pack(ngroups, n, w),
+        forall|w: &[usize]| w@ == weights@ && nodes@.len() <= ngroups ==> #[trigger] can_apportion(ngroups, w),
+{
+    let (g, n, len, cap) = (ngroups as int, topo.node_to_cpus@.len() as int, nodes@.len() as int, topo.possible.span() as int);
+    let k = choose|k: int| 0 <= k < weights@.len() && weights@[k] > 0;
+    assert(weights@[0] > 0 || some_weight(weights));
+    lemma_at_most_sum(weights@, 0, k);
+    lemma_sum_at_most(weights@, cap as nat, 0);
+    let total = sum(weights@) as int;
+    assert(len * cap <= g * n * cap && (g - len) * total <= g * n * cap) by (nonlinear_arith)
+        requires g >= 1, 1 <= len <= n, 0 <= total <= len * cap, cap >= 0;
+    assert forall|k: int| 0 <= k < weights@.len() implies weights@.len() * #[trigger] weights@[k] <= usize::MAX by {
+        assert(len * weights@[k] <= len * cap) by (nonlinear_arith)
+            requires weights@[k] <= cap, len >= 0;
     }
 }
 

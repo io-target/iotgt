@@ -35,38 +35,57 @@ mod proof;
 /// per NUMA / cluster / SMT locality (see the module docs for the full
 /// contract). Always returns exactly `ngroups` sets; trailing sets may
 /// be empty when there are more groups than CPUs.
+///
+/// `ngroups` times the number of nodes times the CPU numbers that
+/// `topo.possible` has room for (a multiple of 64) must fit in a `usize`.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(groups => requires proof::can_spread(ngroups, topo), ensures groups.len() == ngroups))]
 pub fn spread_cpus(ngroups: usize, topo: &CpuTopology) -> Vec<CpuSet> {
     if ngroups == 0 {
         return Vec::new();
     }
     // Non-empty nodes in node-id order, clipped to the possible mask.
-    let nodes: Vec<CpuSet> = topo
-        .node_to_cpus
-        .iter()
-        .map(|n| n.and(&topo.possible))
-        .filter(|n| !n.is_empty())
-        .collect();
+    let mut nodes: Vec<CpuSet> = Vec::new();
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::clipped(nodes, topo, iter.index())))]
+    for n in &topo.node_to_cpus {
+        let node = n.and(&topo.possible);
+        if !node.is_empty() {
+            nodes.push(node);
+        }
+    }
     if nodes.is_empty() {
         return vec![CpuSet::new(); ngroups];
     }
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_bounded(ngroups, topo, nodes));
     // Seat weight = present CPUs per node; a machine with no present
     // CPUs at all (synthetic topologies) falls back to possible CPUs.
-    let mut weights: Vec<usize> = nodes
-        .iter()
-        .map(|n| n.and(&topo.present).weight())
-        .collect();
-    if weights.iter().all(|&w| w == 0) {
-        weights = nodes.iter().map(CpuSet::weight).collect();
+    let mut weights: Vec<usize> = Vec::new();
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::weighed(weights, nodes, topo, iter.index())))]
+    for n in &nodes {
+        weights.push(n.and(&topo.present).weight());
     }
+    if weights.iter().all(
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(zero: bool => ensures zero == (*w == 0)))]
+        |w| *w == 0,
+    ) {
+        weights = Vec::new();
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::weighed(weights, nodes, topo, iter.index()), proof::positive(weights)))]
+        for n in &nodes {
+            weights.push(n.weight());
+        }
+    }
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_weights(ngroups, topo, nodes, weights));
     if ngroups < nodes.len() {
         return pack_whole_nodes(ngroups, &nodes, &weights);
     }
     let seats = apportion(ngroups, &weights);
-    nodes
-        .iter()
-        .zip(&seats)
-        .flat_map(|(node, &n)| pack_node(node, n, topo))
-        .collect()
+    let mut groups = Vec::new();
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::seating(nodes, seats, topo), proof::seated_so_far(groups, seats, ngroups, iter.index())))]
+    for i in 0..nodes.len() {
+        groups.append(&mut pack_node(&nodes[i], seats[i], topo));
+    }
+    groups
 }
 
 /// Largest-remainder apportionment of `seats` to `weights.len()` nodes
@@ -119,13 +138,31 @@ fn apportion(seats: usize, weights: &[usize]) -> Vec<usize> {
 /// Fewer groups than nodes: keep nodes whole and pack them
 /// heaviest-first into the currently lightest group (LPT greedy), so
 /// every group is a union of complete nodes with near-even load.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(groups => requires proof::can_pack(ngroups, nodes, weights), ensures groups.len() == ngroups))]
 fn pack_whole_nodes(ngroups: usize, nodes: &[CpuSet], weights: &[usize]) -> Vec<CpuSet> {
     let mut order: Vec<usize> = (0..nodes.len()).collect();
-    order.sort_by(|&a, &b| weights[b].cmp(&weights[a]).then(a.cmp(&b)));
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_can_sort(order, weights));
+    order.sort_by_key(
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(key: (std::cmp::Reverse<usize>, usize) => requires proof::is_index(*i, weights), ensures proof::is_weight_key(key, *i, weights)))]
+        |i| (std::cmp::Reverse(weights[*i]), *i),
+    );
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_sorted(order, weights));
     let mut groups = vec![CpuSet::new(); ngroups];
     let mut loads = vec![0usize; ngroups];
-    for i in order {
-        let g = (0..ngroups).min_by_key(|&g| (loads[g], g)).unwrap();
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::loading(loads, groups, ngroups, nodes, weights, order, iter.index())))]
+    for &i in &order {
+        // The lightest group, the first of them.
+        let mut g = 0;
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(invariant proof::is_group(g, loads, ngroups)))]
+        for other in 1..ngroups {
+            if loads[other] < loads[g] {
+                g = other;
+            }
+        }
+        #[cfg(feature = "verify")]
+        vstd::prelude::proof!(proof::lemma_load(weights, i));
         groups[g] = groups[g].or(&nodes[i]);
         loads[g] += weights[i];
     }
