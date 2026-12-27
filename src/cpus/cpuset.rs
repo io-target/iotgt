@@ -28,8 +28,10 @@ impl CpuSet {
     }
 
     /// Add `cpu` to the set.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(ensures proof::added(*vstd::prelude::old(self), cpu, *final(self))))]
     pub fn set(&mut self, cpu: usize) {
+        #[cfg(feature = "verify")]
+        vstd::prelude::proof!(proof::lemma_words(cpu));
         let word = cpu / BITS_PER_WORD;
         if word >= self.words.len() {
             self.words.resize(word + 1, 0);
@@ -38,19 +40,26 @@ impl CpuSet {
     }
 
     /// Remove `cpu` from the set.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(ensures proof::removed(*vstd::prelude::old(self), cpu, *final(self))))]
     pub fn clear(&mut self, cpu: usize) {
+        #[cfg(feature = "verify")]
+        vstd::prelude::proof!(proof::lemma_words(cpu));
         if let Some(word) = self.words.get_mut(cpu / BITS_PER_WORD) {
             *word &= !(1u64 << (cpu % BITS_PER_WORD));
         }
     }
 
     /// Whether `cpu` is in the set.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(yes => ensures yes == proof::has(*self, cpu)))]
     pub fn test(&self, cpu: usize) -> bool {
+        #[cfg(feature = "verify")]
+        vstd::prelude::proof!(proof::lemma_words(cpu));
         self.words
             .get(cpu / BITS_PER_WORD)
-            .is_some_and(|w| w & (1u64 << (cpu % BITS_PER_WORD)) != 0)
+            .is_some_and(
+                #[cfg_attr(verus_only, vstd::prelude::verus_spec(yes: bool => ensures yes == proof::bit(*w, cpu)))]
+                |w| w & (1u64 << (cpu % BITS_PER_WORD)) != 0,
+            )
     }
 
     /// Number of CPUs in the set.
