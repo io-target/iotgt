@@ -872,7 +872,7 @@ on `vstd`, the library of Verus.
 | `first_from` in `engine/pool.rs`, with its key function `start_of` | the index of the first run that starts at `start` or later, for a list sorted by start |
 | `WrId::encode` in `rdma/wr.rs` | the class byte (1 to 4) from bit 40 on, the tag in the low 32 bits; unpacking that gives back the same class and tag, for all of them |
 | `WrId::decode`, `WrKind::from_id` | the class of bits 40..48, and for `decode` the tag of the low 32 bits; `None` exactly when the class byte is not 1 to 4. The other bits, which `encode` leaves zero, are ignored |
-| `split_even` in `cpus/spread.rs`, the group quotas of one node | for `n < usize::MAX`: `k` parts that sum to `n` (if `k > 0`), differ by at most one, the larger ones first. No arithmetic overflow, no division by zero |
+| `split_even` in `cpus/spread.rs`, the group quotas of one node | for every `n`: `k` parts that sum to `n` (if `k > 0`), differ by at most one, the larger ones first. No arithmetic overflow, no division by zero |
 | `apportion` in `cpus/spread.rs`, the group seats of each node | for at least as many seats as nodes, a positive total weight, and spare seats times total weight within `usize`: one count per node, each at least 1, and they sum to `seats`. No arithmetic overflow, no division by zero, no index out of bounds |
 | `CpuSet::set`, `clear` in `cpus/cpuset.rs` | for every set and every CPU number: afterwards that CPU is in the set (`set`) or not in it (`clear`), and every other CPU as before. Both keep a set bounded (below), `set` for a CPU number up to `usize::MAX - 64`. No arithmetic overflow, no index out of bounds, no panic |
 | `CpuSet::test` | true exactly when the CPU is in the set; no panic |
@@ -928,8 +928,7 @@ by its pages. A unit test compares the counter with the runs.
 
 Not proven either: that `apportion` follows the weights (the largest
 remainder first is only tested), and that the callers keep the
-preconditions, because Verus does not read them. `pack_node` splits the
-length of a `Vec<usize>`, far below `usize::MAX`. `spread_cpus` calls
+preconditions, because Verus does not read them. `spread_cpus` calls
 `apportion` only with at least as many groups as nodes, no node is empty, and
 the weights count CPUs. Only a group count of about 2^64 divided by the
 number of CPUs breaks a precondition: the product then overflows, and

@@ -48,12 +48,6 @@ pub open spec fn sum(s: Seq<usize>) -> nat {
     sum_from(s, 0)
 }
 
-/// `n` leaves room for one more. More than `split_even` needs: a remainder
-/// means at least two parts, so `n / k + 1` always fits.
-pub open spec fn below_max(n: usize) -> bool {
-    n < usize::MAX
-}
-
 /// What part `i` of `n` split into `k` holds.
 pub open spec fn part(n: usize, k: usize, i: int) -> int {
     n / k + if i < n % k { 1int } else { 0 }
@@ -61,7 +55,19 @@ pub open spec fn part(n: usize, k: usize, i: int) -> int {
 
 /// Part `i` can be computed.
 pub open spec fn has_part(n: usize, k: usize, i: usize) -> bool {
-    below_max(n) && i < k
+    i < k && part(n, k, i as int) <= usize::MAX
+}
+
+/// Every part can be computed: one that is a remainder larger than `n / k`
+/// means at least two parts, so it is at most `n`.
+pub proof fn lemma_parts_fit(n: usize, k: usize)
+    ensures
+        forall|i: usize| i < k ==> #[trigger] has_part(n, k, i),
+{
+    assert forall|i: usize| i < k implies #[trigger] has_part(n, k, i) by {
+        assert(n / k + 1 <= n || n % k == 0) by (nonlinear_arith)
+            requires k > 0;
+    }
 }
 
 /// `size` is what part `i` holds.
@@ -78,7 +84,7 @@ pub open spec fn all_parts(parts: Vec<usize>, n: usize, k: usize) -> bool {
 /// `parts` are `k` parts of `n`: they sum to `n`, differ by at most one, and
 /// the larger ones come first.
 pub open spec fn split_evenly(parts: Vec<usize>, n: usize, k: usize) -> bool {
-    &&& parts.len() == k
+    &&& all_parts(parts, n, k)
     &&& k > 0 ==> sum(parts@) == n
     &&& forall|i: int, j: int| 0 <= i <= j < k ==> #[trigger] parts@[j] <= #[trigger] parts@[i] <= parts@[j] + 1
 }
@@ -404,6 +410,17 @@ fn no_parts() {
 fn refute_no_parts() {
     let parts = super::split_even(7, 0);
     runtime_assert(!parts.is_empty());
+}
+
+fn all_in_one_part() {
+    let parts = super::split_even(usize::MAX, 1);
+    runtime_assert(parts[0] == usize::MAX);
+}
+
+#[cfg(pdd_refute)]
+fn refute_all_in_one_part() {
+    let parts = super::split_even(usize::MAX, 1);
+    runtime_assert(parts[0] == 0);
 }
 
 fn a_seat_for_each_node() {

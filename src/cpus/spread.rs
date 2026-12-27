@@ -176,8 +176,10 @@ fn pack_node(node: &CpuSet, seats: usize, topo: &CpuTopology) -> Vec<CpuSet> {
 
 /// `n` split into `k` near-even parts, the `n % k` remainder going to
 /// the leading parts.
-#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(parts => requires proof::below_max(n), ensures proof::split_evenly(parts, n, k)))]
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(parts => ensures proof::split_evenly(parts, n, k)))]
 fn split_even(n: usize, k: usize) -> Vec<usize> {
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_parts_fit(n, k));
     let parts = (0..k)
         .map(
             #[cfg_attr(verus_only, vstd::prelude::verus_spec(size: usize => requires proof::has_part(n, k, i), ensures proof::is_part(size, n, k, i)))]
