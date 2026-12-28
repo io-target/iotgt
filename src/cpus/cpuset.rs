@@ -104,6 +104,33 @@ impl CpuSet {
         (0..self.words.len() * BITS_PER_WORD).filter(move |&cpu| self.test(cpu))
     }
 
+    /// Lowest CPU in the set that is `from` or higher.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(next => ensures proof::at_least(next, from)))]
+    fn next_from(&self, from: usize) -> Option<usize> {
+        let mut cpu = from;
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(invariant proof::at_least(Some(cpu), from), decreases CpuSet::left(Some(cpu))))]
+        while cpu / BITS_PER_WORD < self.words.len() {
+            if self.test(cpu) {
+                return Some(cpu);
+            }
+            if cpu == usize::MAX {
+                break;
+            }
+            cpu += 1;
+        }
+        None
+    }
+
+    /// Lowest CPU in the set above `cpu`.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(next => ensures proof::above(next, cpu)))]
+    fn after(&self, cpu: usize) -> Option<usize> {
+        if cpu == usize::MAX {
+            None
+        } else {
+            self.next_from(cpu + 1)
+        }
+    }
+
     /// `self & other`.
     #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(set => ensures self.bounded() ==> set.bounded()))]
     pub fn and(&self, other: &CpuSet) -> CpuSet {
@@ -189,33 +216,40 @@ impl FromIterator<usize> for CpuSet {
 }
 
 /// Formats as a cpulist (`0-3,8`), the inverse of [`CpuSet::from_cpulist`].
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 impl fmt::Display for CpuSet {
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut first = true;
+        let mut sep = "";
         let mut run: Option<(usize, usize)> = None;
-        let mut flush = |f: &mut fmt::Formatter<'_>, (lo, hi): (usize, usize)| {
-            let sep = if first { "" } else { "," };
-            first = false;
-            if lo == hi {
-                write!(f, "{sep}{lo}")
-            } else {
-                write!(f, "{sep}{lo}-{hi}")
-            }
-        };
-        for cpu in self.iter() {
+        let mut next = self.next_from(0);
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(invariant proof::run_below(run, next), decreases CpuSet::left(next)))]
+        while let Some(cpu) = next {
+            next = self.after(cpu);
             run = match run {
                 Some((lo, hi)) if cpu == hi + 1 => Some((lo, cpu)),
                 Some(done) => {
-                    flush(f, done)?;
+                    write_run(f, sep, done)?;
+                    sep = ",";
                     Some((cpu, cpu))
                 }
                 None => Some((cpu, cpu)),
             };
         }
         if let Some(done) = run {
-            flush(f, done)?;
+            write_run(f, sep, done)?;
         }
         Ok(())
+    }
+}
+
+/// One run of a cpulist: `lo`, or `lo-hi`.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
+fn write_run(f: &mut fmt::Formatter<'_>, sep: &str, (lo, hi): (usize, usize)) -> fmt::Result {
+    if lo == hi {
+        write!(f, "{sep}{lo}")
+    } else {
+        write!(f, "{sep}{lo}-{hi}")
     }
 }
 
