@@ -363,6 +363,168 @@ pub proof fn lemma_sorted(order: Vec<usize>, weights: &[usize])
     }
 }
 
+/// The first `i` CPUs of a node are in `present` or in `absent`.
+pub open spec fn parted(present: Vec<usize>, absent: Vec<usize>, i: int) -> bool {
+    present@.len() + absent@.len() == i
+}
+
+/// `fill` and `quota` have a count for each of the groups.
+pub open spec fn seated(fill: Vec<usize>, quota: Vec<usize>, groups: Vec<super::CpuSet>, seats: usize) -> bool {
+    fill@.len() == quota@.len() == groups@.len() == seats
+}
+
+/// No group is filled beyond its quota.
+pub open spec fn fits(fill: Vec<usize>, quota: Vec<usize>) -> bool {
+    &&& fill@.len() == quota@.len()
+    &&& forall|j: int| 0 <= j < fill@.len() ==> #[trigger] fill@[j] <= quota@[j]
+}
+
+/// The present pass placed `i` CPUs: the groups before `g` are at their
+/// present quota, and none is beyond it, nor beyond its total quota.
+pub open spec fn packing(fill: Vec<usize>, quota: Vec<usize>, total: Vec<usize>, groups: Vec<super::CpuSet>, seats: usize, g: usize, i: int, present: Vec<usize>) -> bool {
+    &&& seated(fill, quota, groups, seats)
+    &&& fits(fill, quota)
+    &&& fits(quota, total)
+    &&& sum(quota@) == present@.len()
+    &&& sum(total@) <= usize::MAX
+    &&& sum(fill@) == i
+    &&& g < fill@.len()
+    &&& forall|j: int| 0 <= j < g ==> #[trigger] fill@[j] == quota@[j]
+}
+
+/// A CPU is still to be placed.
+pub open spec fn more(i: int, present: Vec<usize>) -> bool {
+    i < present@.len()
+}
+
+/// How many groups the present pass has not filled yet.
+pub open spec fn seats_left(fill: Vec<usize>, g: usize) -> int {
+    fill@.len() - g
+}
+
+/// The pass over the other CPUs placed `i` of them: no group is beyond its
+/// total quota, and the quotas have room for the rest.
+pub open spec fn topping(fill: Vec<usize>, total: Vec<usize>, groups: Vec<super::CpuSet>, seats: usize, i: int, present: Vec<usize>, absent: Vec<usize>) -> bool {
+    &&& seated(fill, total, groups, seats)
+    &&& fits(fill, total)
+    &&& sum(fill@) == present@.len() + i
+    &&& sum(total@) == present@.len() + absent@.len()
+    &&& sum(total@) <= usize::MAX
+}
+
+/// `room`, if found, is a group below its quota; if not, none of the first
+/// `j` groups is.
+pub open spec fn looking(room: Option<usize>, fill: Vec<usize>, total: Vec<usize>, groups: Vec<super::CpuSet>, seats: usize, j: int) -> bool {
+    &&& seated(fill, total, groups, seats)
+    &&& match room {
+        Some(r) => r < fill@.len() && fill@[r as int] < total@[r as int],
+        None => forall|i: int| 0 <= i < j ==> #[trigger] fill@[i] >= total@[i],
+    }
+}
+
+/// `room` is the group found, and there is none only if no group has room.
+pub open spec fn looked(room: Option<usize>, fill: Vec<usize>, total: Vec<usize>, groups: Vec<super::CpuSet>, seats: usize) -> bool {
+    looking(room, fill, total, groups, seats, seats as int)
+}
+
+/// If no group from `g` on has room, they hold at least their quotas.
+proof fn lemma_room_from(fill: Seq<usize>, quota: Seq<usize>, g: int)
+    requires
+        fill.len() == quota.len(),
+        0 <= g <= fill.len(),
+        forall|j: int| g <= j < fill.len() ==> #[trigger] fill[j] >= quota[j],
+    ensures
+        sum_from(fill, g) >= sum_from(quota, g),
+    decreases fill.len() - g,
+{
+    if g < fill.len() {
+        lemma_room_from(fill, quota, g + 1);
+    }
+}
+
+proof fn lemma_same_until(fill: Seq<usize>, quota: Seq<usize>, g: int, from: int)
+    requires
+        fill.len() == quota.len(),
+        0 <= from <= g <= fill.len(),
+        forall|j: int| 0 <= j < g ==> #[trigger] fill[j] == quota[j],
+    ensures
+        sum_from(fill, from) - sum_from(fill, g) == sum_from(quota, from) - sum_from(quota, g),
+    decreases g - from,
+{
+    if from < g {
+        lemma_same_until(fill, quota, g, from + 1);
+    }
+}
+
+/// No CPU is placed yet.
+pub proof fn lemma_none_placed(fill: Vec<usize>)
+    requires
+        forall|j: int| 0 <= j < fill@.len() ==> fill@[j] == 0,
+    ensures
+        sum(fill@) == 0,
+{
+    lemma_at_most_zero(fill@, 0);
+}
+
+proof fn lemma_at_most_zero(s: Seq<usize>, i: int)
+    requires
+        0 <= i <= s.len(),
+        forall|j: int| 0 <= j < s.len() ==> s[j] == 0,
+    ensures
+        sum_from(s, i) == 0,
+    decreases s.len() - i,
+{
+    if i < s.len() {
+        lemma_at_most_zero(s, i + 1);
+    }
+}
+
+/// The groups before `g` are full and a CPU is still to be placed, so `g` is
+/// a group.
+pub proof fn lemma_room(fill: Vec<usize>, quota: Vec<usize>, g: usize)
+    requires
+        fits(fill, quota),
+        g <= fill@.len(),
+        forall|j: int| 0 <= j < g ==> #[trigger] fill@[j] == quota@[j],
+        sum(fill@) < sum(quota@),
+    ensures
+        g < fill@.len(),
+{
+    lemma_same_until(fill@, quota@, g as int, 0);
+}
+
+/// Fewer are placed than the quotas hold, so some group has room.
+pub proof fn lemma_some_room(fill: Vec<usize>, quota: Vec<usize>)
+    requires
+        fits(fill, quota),
+        sum(fill@) < sum(quota@),
+    ensures
+        exists|j: int| 0 <= j < fill@.len() && #[trigger] fill@[j] < quota@[j],
+{
+    if forall|j: int| 0 <= j < fill@.len() ==> #[trigger] fill@[j] >= quota@[j] {
+        lemma_room_from(fill@, quota@, 0);
+    }
+}
+
+/// The quotas of the present CPUs are within those of all CPUs of the node.
+pub proof fn lemma_quotas(present: Vec<usize>, order: Vec<usize>)
+    requires
+        present@.len() <= order@.len(),
+    ensures
+        forall|quota: Vec<usize>, total: Vec<usize>|
+            quota@.len() > 0 && split_evenly(quota, present.len(), quota.len()) && split_evenly(total, order.len(), quota.len())
+                ==> #[trigger] fits(quota, total),
+{
+    let (a, b) = (present@.len() as int, order@.len() as int);
+    assert forall|quota: Vec<usize>, total: Vec<usize>|
+        quota@.len() > 0 && split_evenly(quota, present.len(), quota.len()) && split_evenly(total, order.len(), quota.len())
+        implies #[trigger] fits(quota, total) by {
+        let k = quota@.len() as int;
+        assert(a / k < b / k || (a / k == b / k && a % k <= b % k)) by (nonlinear_arith)
+            requires 0 <= a <= b, k > 0;
+    }
+}
+
 // The proof tests. Verus derives each answer from the contract alone. Each
 // has a twin `refute_*` with the wrong answer, which Verus must reject.
 
