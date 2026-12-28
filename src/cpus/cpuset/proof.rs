@@ -30,12 +30,10 @@ pub assume_specification<T, F: FnOnce(T) -> bool>[ Option::<T>::is_some_and ](o:
 
 // TRUSTED: `write!` ends in this std function, and vstd has no contract for
 // it. It is assumed not to panic, whatever `args` holds, so check by hand each
-// `Display` and `Debug` that a proven function prints with. Now that is only
-// the `Display` of `CpuSet`: its `hi + 1` cannot wrap, because the CPU it is
-// compared with is above `hi`; nor can the number of bits in `iter`, because
-// on a 64-bit machine a set that is not `bounded` does not fit in memory. The
-// writer behind the `Formatter`, which the caller picks, is trusted not to
-// panic, too. Nothing is said about the result.
+// `Display` and `Debug` that a proven function prints with. Now those are
+// `usize`, `str` and the `Display` of `CpuSet`, which is proven. The writer
+// behind the `Formatter`, which the caller picks, is trusted not to panic,
+// too. Nothing is said about the result.
 #[verus::trusted]
 pub assume_specification<'a>[ std::fmt::Formatter::<'a>::write_fmt ](f: &mut std::fmt::Formatter<'a>, args: std::fmt::Arguments<'_>) -> std::fmt::Result
 ;
@@ -99,6 +97,15 @@ impl CpuSet {
     pub open(super) spec fn bounded(&self) -> bool {
         self.words.len() <= usize::MAX / 64
     }
+
+    /// What a walk with `after` has left when `next` is its next CPU. It goes
+    /// down with each step, because the CPUs go up.
+    pub open spec fn left(next: Option<usize>) -> nat {
+        match next {
+            Some(cpu) => (usize::MAX - cpu + 1) as nat,
+            None => 0,
+        }
+    }
 }
 
 /// A set that is bounded can hold `cpu`.
@@ -119,6 +126,21 @@ pub open spec fn is_cpu_or_none(cpu: Option<usize>) -> bool {
 /// `n` is no more than this many words can hold.
 pub open spec fn counted(n: usize, words: int) -> bool {
     n <= 64 * words
+}
+
+/// `next`, if there is one, is `from` or higher.
+pub open spec fn at_least(next: Option<usize>, from: usize) -> bool {
+    next matches Some(cpu) ==> cpu >= from
+}
+
+/// `next`, if there is one, is higher than `cpu`.
+pub open spec fn above(next: Option<usize>, cpu: usize) -> bool {
+    next matches Some(n) ==> n > cpu
+}
+
+/// The run that is open ends below the next CPU.
+pub open spec fn run_below(run: Option<(usize, usize)>, next: Option<usize>) -> bool {
+    run matches Some((_, hi)) ==> above(next, hi)
 }
 
 /// `vstd` asks what `from_iter` ensures. Nothing: its contract is bare.
@@ -227,6 +249,19 @@ fn refute_walk_gives_cpus(set: &CpuSet)
             CpuSet::walking(it),
     {
         assert(cpu < usize::MAX - 64);
+    }
+}
+
+fn after_goes_up(set: CpuSet) {
+    if let Some(next) = set.after(7) {
+        runtime_assert(next > 7);
+    }
+}
+
+#[cfg(pdd_refute)]
+fn refute_after_goes_up(set: CpuSet) {
+    if let Some(next) = set.after(7) {
+        runtime_assert(next == 7);
     }
 }
 
