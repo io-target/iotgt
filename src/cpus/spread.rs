@@ -137,13 +137,22 @@ fn pack_whole_nodes(ngroups: usize, nodes: &[CpuSet], weights: &[usize]) -> Vec<
 /// against per-group present quotas, then topping groups up to their
 /// total size with the not-present possible CPUs — each of those
 /// preferring a group that already holds one of its SMT siblings.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(groups => requires node.bounded(), ensures groups.len() == seats))]
 fn pack_node(node: &CpuSet, seats: usize, topo: &CpuTopology) -> Vec<CpuSet> {
     if seats == 0 {
         return Vec::new();
     }
     let order = fill_order(node, topo);
-    let (present, absent): (Vec<usize>, Vec<usize>) =
-        order.iter().copied().partition(|&c| topo.present.test(c));
+    let mut present = Vec::new();
+    let mut absent = Vec::new();
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::parted(present, absent, iter.index())))]
+    for &cpu in &order {
+        if topo.present.test(cpu) {
+            present.push(cpu);
+        } else {
+            absent.push(cpu);
+        }
+    }
     // Both quota vectors give the `+1` remainders to the leading
     // groups, which keeps `quota_present <= quota_total` elementwise —
     // the present pass can never eat a later CPU's total capacity.
@@ -152,22 +161,47 @@ fn pack_node(node: &CpuSet, seats: usize, topo: &CpuTopology) -> Vec<CpuSet> {
     let mut groups = vec![CpuSet::new(); seats];
     let mut fill = vec![0usize; seats];
 
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_quotas(present, order));
+    #[cfg(feature = "verify")]
+    vstd::prelude::proof!(proof::lemma_none_placed(fill));
     let mut g = 0;
-    for cpu in present {
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::packing(fill, quota_present, quota_total, groups, seats, g, iter.index(), present)))]
+    for &cpu in &present {
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(invariant proof::packing(fill, quota_present, quota_total, groups, seats, g, iter.index(), present), proof::more(iter.index(), present), decreases proof::seats_left(fill, g)))]
         while fill[g] == quota_present[g] {
             g += 1;
+            #[cfg(feature = "verify")]
+            vstd::prelude::proof!(proof::lemma_room(fill, quota_present, g));
         }
+        #[cfg(feature = "verify")]
+        vstd::prelude::proof!(proof::lemma_one_more(fill, g));
         groups[g].set(cpu);
         fill[g] += 1;
     }
     let empty = CpuSet::new();
-    for cpu in absent {
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::topping(fill, quota_total, groups, seats, iter.index(), present, absent)))]
+    for &cpu in &absent {
         let sib = topo.sibling.get(cpu).unwrap_or(&empty);
-        let j = (0..seats)
-            .filter(|&j| fill[j] < quota_total[j])
-            .find(|&j| groups[j].intersects(sib))
-            .or_else(|| (0..seats).find(|&j| fill[j] < quota_total[j]))
-            .expect("total quotas cover every CPU of the node");
+        // The first group with room that holds a sibling, else the first with room.
+        let mut room = None;
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant proof::looking(room, fill, quota_total, groups, seats, iter.index()), ensures proof::looked(room, fill, quota_total, groups, seats)))]
+        for j in 0..seats {
+            if fill[j] < quota_total[j] {
+                if groups[j].intersects(sib) {
+                    room = Some(j);
+                    break;
+                }
+                if room.is_none() {
+                    room = Some(j);
+                }
+            }
+        }
+        #[cfg(feature = "verify")]
+        vstd::prelude::proof!(proof::lemma_some_room(fill, quota_total));
+        let j = room.expect("total quotas cover every CPU of the node");
+        #[cfg(feature = "verify")]
+        vstd::prelude::proof!(proof::lemma_one_more(fill, j));
         groups[j].set(cpu);
         fill[j] += 1;
     }
@@ -196,9 +230,11 @@ fn split_even(n: usize, k: usize) -> Vec<usize> {
 /// cluster, ascending ids inside a sibling set. CPUs whose cluster
 /// mask is empty fall back to their sibling set, then to themselves,
 /// so sparse topology data degrades to plain id order.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_spec(requires node.bounded()))]
 fn fill_order(node: &CpuSet, topo: &CpuTopology) -> Vec<usize> {
     let mut order = Vec::with_capacity(node.weight());
     let mut visited = CpuSet::new();
+    #[cfg_attr(verus_only, vstd::prelude::verus_spec(it => invariant CpuSet::walking(it), node.bounded()))]
     for cpu in node.iter() {
         if visited.test(cpu) {
             continue;
@@ -212,6 +248,7 @@ fn fill_order(node: &CpuSet, topo: &CpuTopology) -> Vec<usize> {
         if cluster.is_empty() {
             cluster.set(cpu);
         }
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(it => invariant CpuSet::walking(it), cluster.bounded()))]
         for c in cluster.iter() {
             if visited.test(c) {
                 continue;
@@ -226,6 +263,7 @@ fn fill_order(node: &CpuSet, topo: &CpuTopology) -> Vec<usize> {
             if atom.is_empty() {
                 atom.set(c);
             }
+            #[cfg_attr(verus_only, vstd::prelude::verus_spec(it => invariant CpuSet::walking(it)))]
             for member in atom.iter() {
                 order.push(member);
                 visited.set(member);

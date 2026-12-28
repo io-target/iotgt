@@ -12,6 +12,7 @@ use crate::cpus::CpuSet;
 ///
 /// Normally built from sysfs via [`CpuTopology::from_sysfs`]; tests
 /// construct synthetic instances directly.
+#[cfg_attr(feature = "verify", vstd::prelude::verus_verify)]
 #[derive(Clone, Debug)]
 pub struct CpuTopology {
     /// `possible.last() + 1` — exclusive upper bound on CPU ids.
