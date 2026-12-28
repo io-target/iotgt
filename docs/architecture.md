@@ -942,6 +942,10 @@ without the line, Verus forgets inside the loop that the iterator keeps the laws
 of `vstd`. A proof test copies a set this way, and shows that the copy is
 bounded.
 
+A trait method cannot walk this way, nor can a function that it calls: Verus
+then checks `iter` before it knows that the closure in it is an `FnMut`, and the
+proof of `iter` fails. So `Display::fmt` walks with `next_from` and `after`.
+
 Not proven: that `check_range` turns `false` into `OutOfRange` (one `if`;
 Verus cannot read the trait), that a backend calls it, and a backend's own
 `check_range`; that a posted id comes from `encode` and a completion goes
