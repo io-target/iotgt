@@ -63,21 +63,27 @@ impl CpuSet {
             )
     }
 
-    /// Number of CPUs in the set.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(requires self.bounded()))]
+    /// Number of CPUs in the set. The set must not have grown for one of the
+    /// 64 highest CPU numbers: it then has room for more than `usize::MAX`.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(n => requires self.bounded(), ensures self.counted(n)))]
     pub fn weight(&self) -> usize {
         let mut n = 0;
-        #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant self.bounded(), proof::counted(n, iter.index())))]
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant self.weighed(iter.index(), n)))]
         for w in &self.words {
+            #[cfg(feature = "verify")]
+            vstd::prelude::proof!(proof::lemma_count(w));
             n += w.count_ones() as usize;
         }
         n
     }
 
     /// Whether the set is empty.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec)]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(none => ensures none == self.none()))]
     pub fn is_empty(&self) -> bool {
-        self.words.iter().all(|&w| w == 0)
+        self.words.iter().all(
+            #[cfg_attr(verus_only, vstd::prelude::verus_spec(zero: bool => ensures zero == (*w == 0)))]
+            |w| *w == 0,
+        )
     }
 
     /// Lowest CPU in the set.
@@ -132,7 +138,7 @@ impl CpuSet {
     }
 
     /// `self & other`.
-    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(set => ensures self.bounded() ==> set.bounded()))]
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(both => ensures both.within(*self), both.within(*other)))]
     pub fn and(&self, other: &CpuSet) -> CpuSet {
         CpuSet {
             words: self
