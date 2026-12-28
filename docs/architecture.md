@@ -876,8 +876,11 @@ on `vstd`, the library of Verus.
 | `apportion` in `cpus/spread.rs`, the group seats of each node | for at least as many seats as nodes, a positive total weight, and spare seats times total weight within `usize`: one count per node, each at least 1, and they sum to `seats`. No arithmetic overflow, no division by zero, no index out of bounds |
 | `CpuSet::set`, `clear` in `cpus/cpuset.rs` | for every set and every CPU number: afterwards that CPU is in the set (`set`) or not in it (`clear`), and every other CPU as before. Both keep a set bounded (below), `set` for a CPU number up to `usize::MAX - 64`. No arithmetic overflow, no index out of bounds, no panic |
 | `CpuSet::test` | true exactly when the CPU is in the set; no panic |
-| `CpuSet::new`, `is_empty`, `and`, `or`, `andnot`, `intersects`, `Display::fmt` with its helper `write_run`, and `Debug::fmt` in `cpus/cpuset.rs` | for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. `new` gives a bounded set (below); `and`, `or` and `andnot` keep a set bounded. Nothing else is said about the result |
-| `CpuSet::weight`, `iter`, `first` and `last` in `cpus/cpuset.rs` | for a bounded set (below): no arithmetic overflow, no panic. The walk of `iter` comes to an end, and a CPU that `iter`, `first` or `last` gives is at most `usize::MAX - 64`, so it can be added to a set that stays bounded. Not said: which CPUs come, in which order, and that `weight` is their count |
+| `CpuSet::is_empty` | true exactly when every word is zero |
+| `CpuSet::and` | the result has no more room than either set, so it is bounded (below) if one of them is. Not which CPUs it holds |
+| `CpuSet::new`, `or`, `andnot`, `intersects`, `Display::fmt` with its helper `write_run`, and `Debug::fmt` in `cpus/cpuset.rs` | for every set and every CPU number: no arithmetic overflow, no index out of bounds, no panic. `new` gives a bounded set (below); `or` and `andnot` keep a set bounded. Nothing else is said about the result |
+| `CpuSet::weight` | for a bounded set (below): no more than the set has room for, and zero exactly when `is_empty`. No arithmetic overflow. Not that it is the number of CPUs |
+| `CpuSet::iter`, `first` and `last` in `cpus/cpuset.rs` | for a bounded set (below): no arithmetic overflow, no panic. The walk of `iter` comes to an end, and a CPU that `iter`, `first` or `last` gives is at most `usize::MAX - 64`, so it can be added to a set that stays bounded. Not said: which CPUs come, and in which order |
 | `CpuSet::next_from`, `after`, the steps by which `Display::fmt` walks | the CPU returned, if there is one, is `from` or higher, or above `cpu`. So the walk ends, and `hi + 1` cannot overflow, for every set: a trait method cannot ask for a bounded one, as `iter` does. Not that the CPU is in the set, nor that none was skipped |
 | `from_iter` of `CpuSet` in `cpus/cpuset.rs` | a bare one, for every iterator: no arithmetic overflow, no index out of bounds, no panic of its own. Nothing is said about the set, not even that it is bounded |
 | `next_piece` in `engine/pool.rs`, the walk behind `SlotData::write_at` and `SlotData::for_each_seg` | a piece is not empty, lies inside one segment, and is exactly the next bytes of the range. So the pieces up to `None` are the range, each byte once and in order; a loop in the proof file shows it for every buffer and range. `None` comes when no byte of what is left lies in the buffer: what is left then is the part past the end. No overflow, no panic |
@@ -935,12 +938,10 @@ the weights count CPUs. Only a group count of about 2^64 divided by the
 number of CPUs breaks a precondition: the product then overflows, and
 nothing checks for it.
 
-Not proven about `CpuSet`: which CPUs are in the sets that `new`, `and`, `or`
-and `andnot` return, such as that a `new` set is empty, nor what `is_empty`,
-`intersects`, `weight`, `iter`, `first` and `last` answer; only unit tests check
-that, and the text of `Display::fmt`; for `Debug::fmt` nothing does. Nor that there is memory for the words:
-`set` makes the set as long as the CPU number asks for. `from_cpulist` has no
-contract.
+Not proven about `CpuSet`: what the table leaves out, which only unit tests
+check, and for `Debug::fmt` nothing does; that the iterator given to
+`from_iter` ends; and that there is memory for the words: `set` makes the set
+as long as the CPU number asks for. `from_cpulist` has no contract.
 
 Not proven about slot data: the two loops around `next_piece`, which are to
 hand each piece on once, as it is, until `None`; the pointer operations in

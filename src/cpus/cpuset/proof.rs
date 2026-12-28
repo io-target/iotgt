@@ -92,10 +92,39 @@ pub(super) proof fn lemma_words(cpu: usize)
 }
 
 impl CpuSet {
+    /// One more than the highest CPU number that the set has room for.
+    pub open(super) spec fn span(&self) -> nat {
+        self.words@.len() * 64
+    }
+
+    /// The set has no more room than `other`.
+    pub open spec fn within(&self, other: CpuSet) -> bool {
+        self.span() <= other.span()
+    }
+
     /// The set has no word past the one of CPU `usize::MAX - 64`, so the
     /// number of its bits fits in a `usize`.
-    pub open(super) spec fn bounded(&self) -> bool {
-        self.words.len() <= usize::MAX / 64
+    pub open spec fn bounded(&self) -> bool {
+        self.span() <= usize::MAX
+    }
+
+    /// No CPU is in the set.
+    pub open(super) spec fn none(&self) -> bool {
+        forall|i: int| 0 <= i < self.words@.len() ==> self.words@[i] == 0
+    }
+
+    /// `n` can be the number of CPUs in the set: zero exactly when there is
+    /// none, and no more than there is room for.
+    pub open spec fn counted(&self, n: usize) -> bool {
+        &&& n <= self.span()
+        &&& n == 0 <==> self.none()
+    }
+
+    /// `n` counts the CPUs of the first `i` words.
+    pub open(super) spec fn weighed(&self, i: int, n: usize) -> bool {
+        &&& self.bounded()
+        &&& n <= i * 64
+        &&& n == 0 <==> forall|j: int| 0 <= j < i ==> self.words@[j] == 0
     }
 
     /// What a walk with `after` has left when `next` is its next CPU. It goes
@@ -123,11 +152,6 @@ pub open spec fn is_cpu_or_none(cpu: Option<usize>) -> bool {
     cpu matches Some(cpu) ==> is_cpu(cpu)
 }
 
-/// `n` is no more than this many words can hold.
-pub open spec fn counted(n: usize, words: int) -> bool {
-    n <= 64 * words
-}
-
 /// `next`, if there is one, is `from` or higher.
 pub open spec fn at_least(next: Option<usize>, from: usize) -> bool {
     next matches Some(cpu) ==> cpu >= from
@@ -141,6 +165,31 @@ pub open spec fn above(next: Option<usize>, cpu: usize) -> bool {
 /// The run that is open ends below the next CPU.
 pub open spec fn run_below(run: Option<(usize, usize)>, next: Option<usize>) -> bool {
     run matches Some((_, hi)) ==> above(next, hi)
+}
+
+pub(super) proof fn lemma_count(w: &u64)
+    ensures
+        w.count_ones() <= 64,
+        *w == 0 <==> w.count_ones() == 0,
+{
+    vstd::arithmetic::power2::lemma2_to64();
+    lemma_ones(*w as nat, 64);
+}
+
+/// A number below `2^k` has at most `k` one bits, and none only if it is zero.
+proof fn lemma_ones(n: nat, k: nat)
+    requires
+        n < vstd::arithmetic::power2::pow2(k),
+    ensures
+        vstd::std_specs::bits::nat_count_ones(n) <= k,
+        n == 0 <==> vstd::std_specs::bits::nat_count_ones(n) == 0,
+    decreases n,
+{
+    if n != 0 {
+        vstd::arithmetic::power2::lemma2_to64();
+        vstd::arithmetic::power2::lemma_pow2_unfold(k);
+        lemma_ones(n / 2, (k - 1) as nat);
+    }
 }
 
 /// `vstd` asks what `from_iter` ensures. Nothing: its contract is bare.
@@ -250,6 +299,19 @@ fn refute_walk_gives_cpus(set: &CpuSet)
     {
         assert(cpu < usize::MAX - 64);
     }
+}
+
+fn weight_of_one_word() {
+    let set = CpuSet { words: vec![0b101] };
+    let n = set.weight();
+    runtime_assert(0 < n && n <= 64);
+    runtime_assert(!set.is_empty());
+}
+
+#[cfg(pdd_refute)]
+fn refute_weight_of_one_word() {
+    let set = CpuSet { words: vec![0b101] };
+    runtime_assert(set.weight() == 0);
 }
 
 fn after_goes_up(set: CpuSet) {
