@@ -311,6 +311,13 @@ mod tests {
     }
 
     #[test]
+    fn cpulist_across_words() {
+        for list in ["62-65,127-128", "63", "64", "0-191"] {
+            assert_eq!(CpuSet::from_cpulist(list).unwrap().to_string(), list);
+        }
+    }
+
+    #[test]
     fn cpulist_round_trip() {
         for s in ["", "0", "0-3", "0-3,8,10-11", "1,3,5"] {
             let set = CpuSet::from_cpulist(s).unwrap();
