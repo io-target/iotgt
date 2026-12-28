@@ -108,6 +108,16 @@ pub open spec fn set_keeps(old: CpuSet, cpu: usize, new: CpuSet) -> bool {
     old.bounded() && is_cpu(cpu) ==> new.bounded()
 }
 
+/// `cpu`, if there is one, fits in a bounded set.
+pub open spec fn is_cpu_or_none(cpu: Option<usize>) -> bool {
+    cpu matches Some(cpu) ==> is_cpu(cpu)
+}
+
+/// `n` is no more than this many words can hold.
+pub open spec fn counted(n: usize, words: int) -> bool {
+    n <= 64 * words
+}
+
 // The proof tests. Verus derives each answer from the contracts alone. Each
 // has a twin `refute_*` with one wrong answer, which Verus must reject.
 

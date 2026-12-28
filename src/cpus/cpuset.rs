@@ -63,8 +63,14 @@ impl CpuSet {
     }
 
     /// Number of CPUs in the set.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(requires self.bounded()))]
     pub fn weight(&self) -> usize {
-        self.words.iter().map(|w| w.count_ones() as usize).sum()
+        let mut n = 0;
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(iter => invariant self.bounded(), proof::counted(n, iter.index())))]
+        for w in &self.words {
+            n += w.count_ones() as usize;
+        }
+        n
     }
 
     /// Whether the set is empty.
@@ -79,13 +85,15 @@ impl CpuSet {
     }
 
     /// Highest CPU in the set.
+    #[cfg_attr(feature = "verify", vstd::prelude::verus_spec(cpu => requires self.bounded(), ensures proof::is_cpu_or_none(cpu)))]
     pub fn last(&self) -> Option<usize> {
-        self.words
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|&(_, &w)| w != 0)
-            .map(|(i, &w)| i * BITS_PER_WORD + (BITS_PER_WORD - 1 - w.leading_zeros() as usize))
+        #[cfg_attr(verus_only, vstd::prelude::verus_spec(invariant self.bounded()))]
+        for (i, &w) in self.words.iter().enumerate().rev() {
+            if w != 0 {
+                return Some(i * BITS_PER_WORD + (BITS_PER_WORD - 1 - w.leading_zeros() as usize));
+            }
+        }
+        None
     }
 
     /// Iterate over CPUs in the set in ascending order.
@@ -246,6 +254,18 @@ mod tests {
         assert_eq!(b.andnot(&a).iter().collect::<Vec<_>>(), vec![0]);
         assert!(a.intersects(&b));
         assert!(!CpuSet::new().intersects(&b));
+    }
+
+    #[test]
+    fn empty_words_at_the_end() {
+        let mut a = CpuSet::new();
+        assert_eq!(a.last(), None);
+        a.set(3);
+        a.set(200);
+        a.clear(200);
+        assert_eq!(a.last(), Some(3));
+        assert_eq!(a.weight(), 1);
+        assert_eq!(a.iter().collect::<Vec<_>>(), vec![3]);
     }
 
     #[test]
