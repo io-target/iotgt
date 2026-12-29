@@ -21,7 +21,7 @@ const MAX_REG_BUFS: u16 = 1024;
 const MAX_REG_FILES: u16 = 64;
 use slab::Slab;
 
-use crate::uring::cqe::CqeResult;
+use crate::uring::cqe::Completion;
 use crate::uring::file::{BackendFile, FileId, closed_files};
 use crate::uring::op::{IGNORE_USER_DATA, OpEntry, Resources};
 use crate::uring::ops::SharedFd;
@@ -637,10 +637,7 @@ impl Reactor {
                 debug_assert!(false, "CQE for unknown op {key}");
                 continue;
             };
-            let result = CqeResult {
-                result: cqe.result(),
-                flags: cqe.flags(),
-            };
+            let result = Completion::new(cqe.result(), cqe.flags());
             if !result.more() {
                 entry.terminated = true;
             }

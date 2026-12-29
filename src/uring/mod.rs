@@ -39,7 +39,6 @@ mod runtime;
 pub mod sendbatch;
 mod sqe;
 
-pub use cqe::CqeResult;
 pub use file::BackendFile;
 pub use fixed::FixedBuffer;
 #[cfg(feature = "harness")]
