@@ -121,8 +121,8 @@ meet only in the queue's slot engine and send list.
   `iotgt::uring` op lifecycles must preserve this (stress-tested by
   `tests/uring_drop_stress.rs`). The reactor internals
   (`Reactor::current`, `submit_op`, the slab, `Op`/`MultiOp`/`OpEntry`,
-  the request structs, `ToSqe`) are `pub(in crate::uring)`: no sibling
-  module may reach them.
+  the request structs, `ToSqe`, `Completion`) are `pub(in crate::uring)`:
+  no sibling module may reach them.
 - **The module DAG above holds** (`tests/layering.rs`). `engine` stays
   dependency-free (but `vstd`, under `verify`) and in particular must not
   import `uring`; the pieces that need both live in their own modules

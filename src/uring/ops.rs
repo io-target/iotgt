@@ -356,12 +356,11 @@ impl Future for Sleep {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let (result, _) = ready!(self.op.poll_single(cx));
-        match result.result {
-            // -ETIME is the normal "timer fired" completion.
-            0 => Poll::Ready(Ok(())),
-            err if err == -libc::ETIME => Poll::Ready(Ok(())),
-            err => Poll::Ready(Err(io::Error::from_raw_os_error(-err))),
-        }
+        Poll::Ready(match result.io() {
+            // ETIME is the normal "timer fired" completion.
+            Err(err) if err.raw_os_error() != Some(libc::ETIME) => Err(err),
+            _ => Ok(()),
+        })
     }
 }
 
@@ -549,11 +548,10 @@ impl RecvMultiOp {
     pub(crate) async fn next(&mut self) -> Option<io::Result<crate::uring::bufring::RecvChunk>> {
         let result = std::future::poll_fn(|cx| self.op.poll_next(cx)).await?;
         let more = result.more();
-        let buf_more = io_uring::cqueue::buffer_more(result.flags);
         match result.io() {
             Ok(0) => None, // EOF
-            Ok(len) => match io_uring::cqueue::buffer_select(result.flags) {
-                Some(bid) => Some(Ok(crate::uring::bufring::RecvChunk {
+            Ok(len) => match result.ring_buffer() {
+                Some((bid, buf_more)) => Some(Ok(crate::uring::bufring::RecvChunk {
                     bid,
                     len,
                     more,
@@ -602,10 +600,6 @@ pub unsafe fn sendmsg_raw(fd: &SharedFd, msg: *const libc::msghdr) -> io::Result
     Ok(RawOp { op })
 }
 
-/// Notification-CQE `res` bit set when a "zero-copy" send actually
-/// copied. Bit 31 — notif results are raw flags, never an errno.
-const NOTIF_ZC_COPIED: u32 = 1 << 31;
-
 /// Handle to an in-flight zero-copy vectored send.
 ///
 /// ZC sends complete in two CQEs: the send result first (awaited via
@@ -652,9 +646,9 @@ impl Future for ZcNotif {
         let mut copied = false;
         // The notif is the terminal CQE: one Some (the notif itself,
         // or nothing at all if the errored send never pinned pages),
-        // then None. Raw bit test — bit 31 is not an errno.
+        // then None.
         while let Some(result) = ready!(self.op.poll_next(cx)) {
-            copied = result.result as u32 & NOTIF_ZC_COPIED != 0;
+            copied = result.zc_copied();
         }
         Poll::Ready(copied)
     }

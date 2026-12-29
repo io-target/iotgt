@@ -6,7 +6,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-use crate::uring::cqe::CqeResult;
+use crate::uring::cqe::Completion;
 use crate::uring::ops::SharedFd;
 use crate::uring::reactor::{Reactor, SqeClass};
 use crate::uring::request::Timespec;
@@ -88,9 +88,9 @@ impl MsgResources {
 pub(in crate::uring) struct OpEntry {
     /// First pending CQE, inline: single-shot ops (the vast majority)
     /// complete without touching the heap-backed overflow queue.
-    pub(in crate::uring) first: Option<CqeResult>,
+    pub(in crate::uring) first: Option<Completion>,
     /// Overflow for multishot bursts only.
-    pub(in crate::uring) overflow: VecDeque<CqeResult>,
+    pub(in crate::uring) overflow: VecDeque<Completion>,
     pub(in crate::uring) waker: Option<Waker>,
     /// Terminal CQE seen (single-shot completion, or multishot CQE
     /// without `IORING_CQE_F_MORE`). No further CQEs will arrive.
@@ -121,7 +121,7 @@ impl OpEntry {
         }
     }
 
-    pub(in crate::uring) fn push_result(&mut self, result: CqeResult) {
+    pub(in crate::uring) fn push_result(&mut self, result: Completion) {
         if self.first.is_none() && self.overflow.is_empty() {
             self.first = Some(result);
         } else {
@@ -129,7 +129,7 @@ impl OpEntry {
         }
     }
 
-    pub(in crate::uring) fn pop_result(&mut self) -> Option<CqeResult> {
+    pub(in crate::uring) fn pop_result(&mut self) -> Option<Completion> {
         self.first.take().or_else(|| self.overflow.pop_front())
     }
 
@@ -139,11 +139,13 @@ impl OpEntry {
 
     /// Throw away a result of a dropped future. An accepted connection is
     /// closed: nobody else knows its fd.
-    pub(in crate::uring) fn discard(&self, result: CqeResult) {
-        if matches!(self.resources, Resources::Accept) && result.result >= 0 {
+    pub(in crate::uring) fn discard(&self, result: Completion) {
+        if matches!(self.resources, Resources::Accept)
+            && let Some(fd) = result.accepted_fd()
+        {
             // SAFETY: a successful accept CQE carries a fresh fd owned by us,
             // and no future took this one.
-            drop(unsafe { OwnedFd::from_raw_fd(result.result) });
+            drop(unsafe { OwnedFd::from_raw_fd(fd) });
         }
     }
 }
@@ -204,7 +206,7 @@ impl Op {
     pub(in crate::uring) fn poll_single(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<(CqeResult, Resources)> {
+    ) -> Poll<(Completion, Resources)> {
         assert!(!self.done, "op polled after completion");
         let mut slab = self.reactor.slab_mut();
         let entry = slab.get_mut(self.key).expect("op entry vanished");
@@ -272,7 +274,7 @@ impl MultiOp {
 
     /// Poll for the next completion; `Ready(None)` after the terminal CQE
     /// has been consumed.
-    pub(in crate::uring) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<CqeResult>> {
+    pub(in crate::uring) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Completion>> {
         if self.done {
             return Poll::Ready(None);
         }
