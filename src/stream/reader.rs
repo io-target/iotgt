@@ -406,6 +406,10 @@ mod tests {
     /// the drain path.
     #[test]
     fn ring_drain_calls_recv_done_not_provide() {
+        if !crate::uring::probe().unwrap().buf_ring {
+            eprintln!("no provided-buffer ring; skipping");
+            return;
+        }
         // Push well over one buffer so the kernel fills bid0 to the brim
         // and moves on.
         const CHUNK: usize = 64 * 1024;
@@ -504,6 +508,10 @@ mod tests {
     /// reassembled streams byte for byte.
     #[test]
     fn ring_matches_classic_byte_stream() {
+        if !crate::uring::probe().unwrap().buf_ring {
+            eprintln!("no provided-buffer ring; skipping");
+            return;
+        }
         const N: usize = 300 * 1024;
         const CHUNK: usize = 17 * 1024;
 

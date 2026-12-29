@@ -6,12 +6,12 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::uring::Lower;
 use crate::uring::common::SqeClass;
 use crate::uring::cqe::Completion;
 use crate::uring::ops::SharedFd;
 use crate::uring::reactor::Reactor;
 use crate::uring::request::Timespec;
-use crate::uring::sqe::ToSqe;
 
 /// Resources owned by the slab entry while the kernel may still reference
 /// them. They are released (or handed back to the caller) only once the
@@ -171,7 +171,7 @@ impl Op {
     /// alive in the slab entry.
     pub(in crate::uring) fn submit(
         fd: Option<&SharedFd>,
-        request: &impl ToSqe,
+        request: &impl Lower,
         resources: Resources,
     ) -> std::io::Result<Op> {
         Self::submit_classed(fd, request, resources, SqeClass::Other)
@@ -185,7 +185,7 @@ impl Op {
     #[inline(always)]
     pub(in crate::uring) fn submit_classed(
         fd: Option<&SharedFd>,
-        request: &impl ToSqe,
+        request: &impl Lower,
         resources: Resources,
         class: SqeClass,
     ) -> std::io::Result<Op> {
@@ -247,7 +247,7 @@ impl MultiOp {
     /// As [`Op::submit`], for an op that may post many CQEs.
     pub(in crate::uring) fn submit(
         fd: Option<&SharedFd>,
-        request: &impl ToSqe,
+        request: &impl Lower,
         resources: Resources,
     ) -> std::io::Result<MultiOp> {
         Self::submit_classed(fd, request, resources, SqeClass::Other)
@@ -256,7 +256,7 @@ impl MultiOp {
     /// As [`MultiOp::submit`], tagging the SQE for the send/recv counters.
     pub(in crate::uring) fn submit_classed(
         fd: Option<&SharedFd>,
-        request: &impl ToSqe,
+        request: &impl Lower,
         resources: Resources,
         class: SqeClass,
     ) -> std::io::Result<MultiOp> {

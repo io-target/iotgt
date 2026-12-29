@@ -436,6 +436,34 @@ Alternatives that were rejected:
 | tokio-uring | no multishot recv, no provided-buffer rings, no `SEND_ZC` notification control; owned buffers fight preallocated slots; maintenance mode |
 | A custom executor | Tokio's scheduler is cheap and proven. Only the wait primitive needed replacing |
 
+**Drivers.** All of the above is the io_uring driver, the one that is
+built by default. `--cfg iotgt_compio` builds another one in its place, on
+[compio](https://github.com/compio-rs/compio)'s epoll driver and thread
+pool. It shows that nothing above `uring` depends on io_uring; it is not
+meant to be fast.
+
+| | io_uring | compio |
+|---|---|---|
+| Code | `reactor.rs`, `sqe.rs`, `cqe.rs`, `probe.rs` | the same four parts in `compio/`; `lower.rs` has its trait, `ToCompio` |
+| Shared | `common.rs` (counters, limits, slot tables, park-probes), the slab entries and op futures of `op.rs`, `ops.rs`, the mailbox | |
+| Waits in | `io_uring_enter` | `Proactor::poll`, from the same park hook |
+| Socket ops | the kernel's | one non-blocking call, tried at once and then each time epoll says that the fd is ready |
+| File ops | the kernel's | blocking calls on compio's thread pool, each on a duplicate of the fd that its entry holds: the call may start after the caller has closed the file |
+| Timers | `IORING_OP_TIMEOUT` | a `timerfd` |
+| Last completion of an op | its final CQE | compio drops the op, and so no longer uses it |
+| Cancelling | `ASYNC_CANCEL` | an op that waits for an fd ends at once; a call on the pool runs to its end |
+| Fixed tables | see above | a buffer slot is handed out, but pins nothing; no file slots |
+| Not supported | | multishot recv, zero-copy send, a poll for anything but `POLLIN` or `POLLOUT` alone. Submitting one returns `Unsupported`, and `probe()` says so for the first two |
+| Rust | 1.88 | newer: `compio-buf` 0.8.4 builds on 1.98, not on 1.91 |
+
+So the invariant "no steady-state allocation, no locks, no atomic
+read-modify-write on the IO path" holds only for the io_uring driver:
+compio allocates each op, and its thread pool uses locks. The model below
+describes only the io_uring driver, too. Two limits of the pool: it has at
+most 256 threads per queue thread, and if all are busy the next file op
+holds up the queue thread; and its threads inherit the queue thread's CPU
+affinity. The module doc of `src/uring/compio/` lists the other differences.
+
 ### 4.1 The entry-ownership model
 
 [`src/uring/Reactor.model/`](../src/uring/Reactor.model/Reactor.tla) is a

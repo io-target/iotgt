@@ -180,6 +180,7 @@ fn one_batch_part_zero_copy_part_copy() {
 /// The kernel refuses the vectored fixed-buffer send: the sender repeats the
 /// batch as plain `SENDMSG_ZC`, and does not try the fixed send again.
 #[test]
+#[cfg_attr(iotgt_compio, ignore = "no zero-copy send")]
 fn refused_fixed_buffer_send_goes_on_as_plain_zero_copy() {
     let _lock = rlimits();
     let rt = runtime();
