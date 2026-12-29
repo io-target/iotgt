@@ -29,7 +29,8 @@ use crate::uring::register_error::RegisterError;
 type Done = Rc<RefCell<VecDeque<(usize, Completion)>>>;
 
 /// The slab entry of an op that is being built.
-pub(in crate::uring) struct Entry<'a> {
+#[allow(missing_debug_implementations)] // no public path leads to it
+pub struct Entry<'a> {
     /// What the entry will keep open until compio has dropped the op.
     pub(super) fd: &'a mut Option<SharedFd>,
     key: usize,

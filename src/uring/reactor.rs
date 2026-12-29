@@ -462,7 +462,8 @@ impl Reactor {
         // kernels a worker does the lookup (fsync, fallocate). It would run
         // on the slot's next file, so wait for it to complete. Socket ops
         // hold an `fd` and timers a timespec; a busy thread abandons timers
-        // all the time, and they must not hold up the release.
+        // all the time, and they must not hold up the release. (One that came
+        // through `ops::submit` holds nothing, and does until it completes.)
         let abandoned_disk_op = |op: &OpEntry| {
             op.orphaned && op.fd.is_none() && matches!(op.resources, Resources::None)
         };

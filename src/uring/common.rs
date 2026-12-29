@@ -40,12 +40,17 @@ thread_local! {
 /// Classifies a submitted SQE for the per-type counters. Most ops are
 /// `Other`; network send/recv and backend storage read/write are split
 /// out so the stats expose the op mix.
-#[derive(Clone, Copy)]
-pub(in crate::uring) enum SqeClass {
+#[derive(Debug, Clone, Copy)]
+pub enum SqeClass {
+    /// None of the others.
     Other,
+    /// Network send.
     Send,
+    /// Network recv.
     Recv,
+    /// Storage read.
     Read,
+    /// Storage write.
     Write,
 }
 

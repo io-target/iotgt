@@ -12,7 +12,7 @@ need a second copy of every constructor and future.
 
 ## Solution
 
-One thin layer, private to `iotgt::uring`:
+One thin layer in `iotgt::uring`:
 
 ```
 ops constructors --> request struct --> its `ToSqe` --> reactor --> Completion --> op futures
@@ -20,7 +20,7 @@ ops constructors --> request struct --> its `ToSqe` --> reactor --> Completion -
 
 | Part | File | What it is |
 |---|---|---|
-| request structs | `request.rs` | which operation is wanted: one plain `Copy` struct per kind of operation (17), at most 40 bytes |
+| request structs | `request.rs` | which operation is wanted: one plain `Copy` struct per kind of operation (19), at most 40 bytes |
 | `ToSqe` | `sqe.rs` | how io_uring does it: a trait with one method, the SQE of a request, and one `impl` per struct |
 | `Completion` | `cqe.rs` | how it ended: a result number and a flags word (8 bytes), read only through methods |
 
@@ -44,10 +44,10 @@ one it is.
 - No request names a type of the `io_uring` crate. `Timeout` points to a
   timespec of our own, with the kernel's layout.
 - Constructors share a struct if they differ only in who owns the memory
-  (`recv`, `recv_raw`), in one or many completions (`accept`,
-  `accept_multi`), or in a registered buffer (`readv_at_raw`,
-  `readv_fixed_at_raw`). The last two are a field of the struct; the owner
-  of the memory is in the op's `Resources`.
+  (`recv`, `recv_raw`), or in a registered buffer (`readv_at_raw`,
+  `readv_fixed_at_raw`), which is a field of the struct. The owner of the
+  memory is in the op's `Resources`. One or many completions (`accept`,
+  `accept_multi`) are two structs, as they need two kinds of future.
 - There is no enum of the requests. io_uring hands the SQE to the kernel
   at once and never keeps a request. A backend that must keep one until
   its fd is ready wraps the structs in an enum of its own.
@@ -60,17 +60,18 @@ one it is.
 | `Recv`, `RecvMsg`, `RecvMulti` | `recv`, `recv_raw`; `recvmsg_raw`; `recv_multi` |
 | `Send`, `SendMsg` | `send`; `send_vectored`, `sendmsg_raw` |
 | `SendMsgZc`, `SendZcVecFixed` | `sendmsg_zc_raw`, `send_zc_vec_fixed_raw` |
-| `Accept`, `Poll` | `accept`, `accept_multi`; `poll_add`, `poll_add_multi` |
+| `Accept`, `AcceptMulti` | `accept`; `accept_multi` |
+| `Poll`, `PollMulti` | `poll_add`; `poll_add_multi` |
 | `Timeout` | `sleep` |
 
-The class an op is counted under (`SqeClass`) is passed beside the
-request: `read_at` and `read_at_raw` build one struct, but only the second
-counts as a storage read.
+The class an op is counted under (`SqeClass`) is a hidden constant of
+`Request`. `read_at` and `write_at` count as "other" all the same: only the
+raw forms are storage reads and writes.
 
 ### `ToSqe`
 
-- The trait is `pub(in crate::uring)`, so the set of requests is closed:
-  no other module can add one.
+- The trait has no path outside `uring`, so the set of requests is closed:
+  nobody else can add one.
 - Each `impl` is a few lines. One helper names the file of an SQE, a raw
   fd or a registered one, so that no `impl` repeats it.
 - The submit path carries `#[inline(always)]` only where the speed check
@@ -144,6 +145,31 @@ the slab entry, as on io_uring, until compio has dropped the op.
 **Given up on this driver:** zero allocation per op, registered buffers and
 files, zero-copy send.
 
+## The public interface
+
+```rust
+pub trait Request: Lower { type Op; }   // sealed: `Lower` has no public path
+
+pub unsafe fn submit<R: Request>(request: &R) -> io::Result<R::Op>;
+```
+
+- `R::Op` is the future: of one completion, or a stream of them. The type of
+  the request says which, so `Accept` and `Poll` each have a second struct
+  for the multishot form. It is the future that the function in `ops`
+  returns, so an accept gives an `OwnedFd`, and a dropped one closes the
+  connection.
+- `submit` keeps nothing alive. Its safety contract is that the memory and
+  the fd of the request stay valid until the op completes, even if the
+  future is dropped.
+- The functions in `ops` that own nothing are one line over it. Those that
+  take a `SharedFd` go through a private form of it that also keeps the fd.
+  `read_at`, `write_at`, `recv`, `send`, `send_vectored` and `sleep` own
+  memory and submit directly.
+- All request structs are public but `RecvMulti`: only the reader of a
+  provided-buffer ring may use one. `Completion` is public, too.
+- `ToSqe` and `ToCompio` have no public path, so no operation comes from
+  outside, and no item of our documented API has an `io_uring` type.
+
 ## Why structs and a private trait
 
 | | structs + `ToSqe`, chosen at compile time | `enum Request` + one `match` | `Box<dyn Operation>` |
@@ -181,28 +207,22 @@ queue depth 32 2 to 3.5%.
     `blk_frontend` and the backend tests pass, deallocate and write-zeroes
     on a regular file included.
 11. There, a test submits each request that compio cannot do and gets
-    `Unsupported`; and one drops the future of a file op, closes the fd, and
+    `Unsupported`, through its function and through `submit`; and one drops the future of a file op, closes the fd, and
     shows that the op did not touch another file.
-12. The compio driver's speed for the reads of point 6 is reported. There is
+12. On both drivers a doc test and `tests/uring_submit.rs` submit requests
+    through the public `submit`.
+13. The compio driver's speed for the reads of point 6 is reported. There is
     no bar for it.
 
 ## Not in this step
 
 - compio on Windows or macOS, RDMA on compio, tuning it, and a TLA+ model of
   its reactor.
-- Any change to the signatures in `uring::ops`, to the op lifecycle or to
+- Any change to the signatures that `uring::ops` has, to the op lifecycle or to
   `Reactor.model`.
 
-## Later: making the layer public
+## Later
 
-1. The request structs and `Completion` become public. The trait that
-   marks a request stays sealed, so that only this crate can add one.
-2. One `pub unsafe fn` submits any request and returns the op future. Its
-   safety contract is the pointer rule that the constructors have today.
-3. Last, and only if someone needs it: a backend trait, so that a backend
-   can live outside this crate.
-
-It waits because public requests freeze their fields and their pointer
-contract, because the reactor's cancellation safety must then hold for
-requests we did not write, and because the second backend should first show
-that the shape is right.
+Only if someone needs it: a driver trait, so that a driver can live outside
+this crate. And whether the cfg should turn on by itself where the target is
+not Linux.

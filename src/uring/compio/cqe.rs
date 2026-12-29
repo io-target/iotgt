@@ -4,7 +4,7 @@ use std::os::fd::RawFd;
 /// How one operation ended, or one step of an op that completes more than
 /// once. It has the methods of the io_uring driver's.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::uring) struct Completion {
+pub struct Completion {
     /// ≥ 0 on success, `-errno` on failure.
     result: i32,
     more: bool,
@@ -21,27 +21,27 @@ impl Completion {
     }
 
     /// The count, or the OS error.
-    pub(in crate::uring) fn io(self) -> io::Result<u32> {
+    pub fn io(self) -> io::Result<u32> {
         u32::try_from(self.result).map_err(|_| io::Error::from_raw_os_error(-self.result))
     }
 
     /// Whether more completions of this op follow.
-    pub(in crate::uring) fn more(self) -> bool {
+    pub fn more(self) -> bool {
         self.more
     }
 
     /// Always `None`: there are no provided buffers.
-    pub(in crate::uring) fn ring_buffer(self) -> Option<(u16, bool)> {
+    pub fn ring_buffer(self) -> Option<(u16, bool)> {
         None
     }
 
     /// Never asked: there is no zero-copy send.
-    pub(in crate::uring) fn zc_copied(self) -> bool {
+    pub fn zc_copied(self) -> bool {
         false
     }
 
     /// For an accept: the new fd, which nobody owns yet, if it succeeded.
-    pub(in crate::uring) fn accepted_fd(self) -> Option<RawFd> {
+    pub fn accepted_fd(self) -> Option<RawFd> {
         (self.result >= 0).then_some(self.result)
     }
 }

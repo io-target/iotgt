@@ -12,7 +12,7 @@ use crate::uring::ops::{BackendFd, SharedFd};
 use crate::uring::request;
 
 /// How compio does a request.
-pub(in crate::uring) trait ToCompio {
+pub trait ToCompio {
     /// The op that does this request. An error means that nothing was
     /// submitted; `Unsupported`, that this driver cannot do it.
     ///
@@ -179,50 +179,72 @@ impl ToCompio for request::SendMsg {
     }
 }
 
+/// Accept a connection if one waits. The listener may block, and `accept4` has
+/// no flag against it.
+fn accept(fd: RawFd) -> io::Result<usize> {
+    ready(fd, libc::POLLIN)?;
+    let null = std::ptr::null_mut();
+    // SAFETY: the address pointers may be null.
+    check(unsafe { libc::accept4(fd, null, null.cast(), 0) })
+}
+
 impl ToCompio for request::Accept {
-    fn op(&self, entry: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
+    fn op(&self, _: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
         let fd = self.fd;
-        let null = std::ptr::null_mut();
         Ok(Wait {
             fd,
             interest: Interest::Readable,
-            call: move || {
-                // The listener may block, and `accept4` has no flag against it.
-                ready(fd, libc::POLLIN)?;
-                // SAFETY: the address pointers may be null.
-                check(unsafe { libc::accept4(fd, null, null.cast(), 0) })
-            },
-            more: self.multi.then(|| entry.more()),
+            call: move || accept(fd),
+            more: None,
         })
     }
 }
 
-impl ToCompio for request::Poll {
+impl ToCompio for request::AcceptMulti {
     fn op(&self, entry: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
         let fd = self.fd;
-        let (events, interest) = match i16::try_from(self.events) {
-            Ok(events @ libc::POLLIN) => (events, Interest::Readable),
-            Ok(events @ libc::POLLOUT) => (events, Interest::Writable),
-            _ => return Err(io::ErrorKind::Unsupported.into()),
-        };
-        // As on io_uring, a multishot poll completes once each time the fd
-        // becomes ready, not for as long as it is. An epoll of its own does that.
-        let edges = self
-            .multi
-            .then(|| Edges::new(fd, self.events))
-            .transpose()?;
         Ok(Wait {
-            fd: edges.as_ref().map_or(fd, |edges| edges.0.as_raw_fd()),
-            interest: if self.multi {
-                Interest::Readable
-            } else {
-                interest
-            },
-            call: move || match &edges {
-                Some(edges) => edges.next(),
-                None => ready(fd, events),
-            },
-            more: self.multi.then(|| entry.more()),
+            fd,
+            interest: Interest::Readable,
+            call: move || accept(fd),
+            more: Some(entry.more()),
+        })
+    }
+}
+
+/// What compio has to wait for to see `events`, if it can.
+fn interest(events: u32) -> io::Result<(i16, Interest)> {
+    match i16::try_from(events) {
+        Ok(libc::POLLIN) => Ok((libc::POLLIN, Interest::Readable)),
+        Ok(libc::POLLOUT) => Ok((libc::POLLOUT, Interest::Writable)),
+        _ => Err(io::ErrorKind::Unsupported.into()),
+    }
+}
+
+impl ToCompio for request::Poll {
+    fn op(&self, _: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
+        let fd = self.fd;
+        let (events, interest) = interest(self.events)?;
+        Ok(Wait {
+            fd,
+            interest,
+            call: move || ready(fd, events),
+            more: None,
+        })
+    }
+}
+
+impl ToCompio for request::PollMulti {
+    /// As on io_uring, it completes once each time the fd becomes ready, not
+    /// for as long as it is.
+    fn op(&self, entry: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
+        interest(self.events)?;
+        let edges = Edges::new(self.fd, self.events)?;
+        Ok(Wait {
+            fd: edges.0.as_raw_fd(),
+            interest: Interest::Readable,
+            call: move || edges.next(),
+            more: Some(entry.more()),
         })
     }
 }
@@ -264,7 +286,7 @@ impl ToCompio for request::Timeout {
     /// completes with `ETIME`, as on io_uring.
     fn op(&self, entry: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
         // SAFETY: the request's pointer is valid until the op completes.
-        let request::Timespec { sec, nsec } = unsafe { &*self.timespec };
+        let request::Timespec { sec, nsec } = unsafe { *self.timespec };
         let zero = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,
@@ -272,9 +294,9 @@ impl ToCompio for request::Timeout {
         let spec = libc::itimerspec {
             it_interval: zero,
             it_value: libc::timespec {
-                tv_sec: *sec,
+                tv_sec: sec,
                 // All zero would never fire.
-                tv_nsec: if *sec == 0 { 1.max(*nsec) } else { *nsec },
+                tv_nsec: if sec == 0 { nsec.max(1) } else { nsec },
             },
         };
         let flags = libc::TFD_NONBLOCK | libc::TFD_CLOEXEC;
