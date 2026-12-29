@@ -97,6 +97,21 @@ jobs:
             exit 1
           fi
 
+  # (c2) `uring` on its other driver, compio. It needs a newer Rust than the
+  # MSRV, and no particular kernel; the image is that of `test`.
+  compio:
+    name: iotgt on compio
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: tests with the compio driver
+        env:
+          RUSTFLAGS: --cfg iotgt_compio -D warnings
+          RUSTDOCFLAGS: --cfg iotgt_compio
+        run: cargo test --no-default-features --features control,harness
+
   # (d) The full suite, RDMA included.
   test:
     name: tests
