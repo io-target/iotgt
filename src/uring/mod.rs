@@ -34,8 +34,10 @@ pub mod ops;
 mod probe;
 mod reactor;
 mod register_error;
+mod request;
 mod runtime;
 pub mod sendbatch;
+mod sqe;
 
 pub use cqe::CqeResult;
 pub use file::BackendFile;

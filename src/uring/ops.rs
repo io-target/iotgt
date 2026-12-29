@@ -1,5 +1,8 @@
 //! Operation constructors and their futures.
 //!
+//! A constructor says what it wants as a struct of `request.rs`; how
+//! io_uring does it is in `sqe.rs`.
+//!
 //! Owned-buffer ops move a `Box<[u8]>` into the reactor for the op's
 //! lifetime and hand it back on completion — safe under arbitrary future
 //! cancellation, used by the control path and tests. Raw ops carry only a
@@ -20,10 +23,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use io_uring::{opcode, types};
-
 use crate::uring::op::{MsgResources, MultiOp, Op, Resources};
 use crate::uring::reactor::SqeClass;
+use crate::uring::request::{self, Timespec};
 
 /// A socket or other fd that ring ops keep open until the kernel is done
 /// with it.
@@ -114,7 +116,7 @@ impl std::fmt::Debug for SharedFd {
 ///
 /// Mirrors the fixed-buffer pattern: the backend best-effort registers its
 /// [`BackendFile`](crate::uring::BackendFile) once per thread in the
-/// reactor's fixed-file table and addresses it by index (`types::Fixed`) so
+/// reactor's fixed-file table and addresses it by index (`Fixed`) so
 /// the kernel skips the per-IO fd lookup; `Raw` is the plain non-registered
 /// fallback.
 ///
@@ -178,11 +180,11 @@ pub fn read_at(fd: &SharedFd, mut buf: Box<[u8]>, offset: u64) -> io::Result<Buf
     let ptr = buf.as_mut_ptr();
     let op = Op::submit(
         Some(fd),
-        |key| {
-            opcode::Read::new(types::Fd(fd.as_raw_fd()), ptr, len)
-                .offset(offset)
-                .build()
-                .user_data(key)
+        &request::Read {
+            file: BackendFd::Raw(fd.as_raw_fd()),
+            ptr,
+            len,
+            offset,
         },
         Resources::Buffer(buf),
     )?;
@@ -195,11 +197,11 @@ pub fn write_at(fd: &SharedFd, buf: Box<[u8]>, offset: u64) -> io::Result<BufOp>
     let ptr = buf.as_ptr();
     let op = Op::submit(
         Some(fd),
-        |key| {
-            opcode::Write::new(types::Fd(fd.as_raw_fd()), ptr, len)
-                .offset(offset)
-                .build()
-                .user_data(key)
+        &request::Write {
+            file: BackendFd::Raw(fd.as_raw_fd()),
+            ptr,
+            len,
+            offset,
         },
         Resources::Buffer(buf),
     )?;
@@ -212,10 +214,10 @@ pub fn recv(fd: &SharedFd, mut buf: Box<[u8]>) -> io::Result<BufOp> {
     let ptr = buf.as_mut_ptr();
     let op = Op::submit_classed(
         Some(fd),
-        |key| {
-            opcode::Recv::new(types::Fd(fd.as_raw_fd()), ptr, len)
-                .build()
-                .user_data(key)
+        &request::Recv {
+            fd: fd.as_raw_fd(),
+            ptr,
+            len,
         },
         Resources::Buffer(buf),
         SqeClass::Recv,
@@ -229,10 +231,10 @@ pub fn send(fd: &SharedFd, buf: Box<[u8]>) -> io::Result<BufOp> {
     let ptr = buf.as_ptr();
     let op = Op::submit_classed(
         Some(fd),
-        |key| {
-            opcode::Send::new(types::Fd(fd.as_raw_fd()), ptr, len)
-                .build()
-                .user_data(key)
+        &request::Send {
+            fd: fd.as_raw_fd(),
+            ptr,
+            len,
         },
         Resources::Buffer(buf),
         SqeClass::Send,
@@ -263,13 +265,11 @@ pub fn send_vectored(
     payload: Box<[u8]>,
 ) -> io::Result<SendVectored> {
     let msg = MsgResources::new_send(header, payload);
-    let msghdr_ptr: *const libc::msghdr = &msg.msghdr;
     let op = Op::submit_classed(
         Some(fd),
-        |key| {
-            opcode::SendMsg::new(types::Fd(fd.as_raw_fd()), msghdr_ptr)
-                .build()
-                .user_data(key)
+        &request::SendMsg {
+            fd: fd.as_raw_fd(),
+            msg: &msg.msghdr,
         },
         Resources::Msg(msg),
         SqeClass::Send,
@@ -302,14 +302,9 @@ impl Future for Accept {
 pub fn accept(fd: &SharedFd) -> io::Result<Accept> {
     let op = Op::submit(
         Some(fd),
-        |key| {
-            opcode::Accept::new(
-                types::Fd(fd.as_raw_fd()),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-            .build()
-            .user_data(key)
+        &request::Accept {
+            fd: fd.as_raw_fd(),
+            multi: false,
         },
         Resources::Accept,
     )?;
@@ -341,10 +336,9 @@ impl AcceptMulti {
 pub fn accept_multi(fd: &SharedFd) -> io::Result<AcceptMulti> {
     let op = MultiOp::submit(
         Some(fd),
-        |key| {
-            opcode::AcceptMulti::new(types::Fd(fd.as_raw_fd()))
-                .build()
-                .user_data(key)
+        &request::Accept {
+            fd: fd.as_raw_fd(),
+            multi: true,
         },
         Resources::Accept,
     )?;
@@ -380,10 +374,10 @@ impl Future for Sleep {
 pub fn poll_add(fd: &SharedFd, events: u32) -> io::Result<RawOp> {
     let op = Op::submit(
         Some(fd),
-        |key| {
-            opcode::PollAdd::new(types::Fd(fd.as_raw_fd()), events)
-                .build()
-                .user_data(key)
+        &request::Poll {
+            fd: fd.as_raw_fd(),
+            events,
+            multi: false,
         },
         Resources::None,
     )?;
@@ -413,11 +407,10 @@ impl PollMulti {
 pub fn poll_add_multi(fd: &SharedFd, events: u32) -> io::Result<PollMulti> {
     let op = MultiOp::submit(
         Some(fd),
-        |key| {
-            opcode::PollAdd::new(types::Fd(fd.as_raw_fd()), events)
-                .multi(true)
-                .build()
-                .user_data(key)
+        &request::Poll {
+            fd: fd.as_raw_fd(),
+            events,
+            multi: true,
         },
         Resources::None,
     )?;
@@ -427,15 +420,15 @@ pub fn poll_add_multi(fd: &SharedFd, events: u32) -> io::Result<PollMulti> {
 /// Sleep via `IORING_OP_TIMEOUT` — the only timer primitive on queue
 /// threads (Tokio's time driver is disabled there).
 pub fn sleep(duration: Duration) -> io::Result<Sleep> {
-    let timespec = Box::new(
-        types::Timespec::new()
-            .sec(duration.as_secs())
-            .nsec(duration.subsec_nanos()),
-    );
-    let timespec_ptr: *const types::Timespec = &*timespec;
+    let timespec = Box::new(Timespec {
+        sec: duration.as_secs() as i64,
+        nsec: duration.subsec_nanos().into(),
+    });
     let op = Op::submit(
         None,
-        |key| opcode::Timeout::new(timespec_ptr).build().user_data(key),
+        &request::Timeout {
+            timespec: &*timespec,
+        },
         Resources::Timespec(timespec),
     )?;
     Ok(Sleep { op })
@@ -447,24 +440,7 @@ pub fn sleep(duration: Duration) -> io::Result<Sleep> {
 ///
 /// `file` must meet [`BackendFd`]'s contract.
 pub unsafe fn fsync(file: BackendFd, datasync: bool) -> io::Result<RawOp> {
-    let flags = if datasync {
-        types::FsyncFlags::DATASYNC
-    } else {
-        types::FsyncFlags::empty()
-    };
-    let op = Op::submit(
-        None,
-        |key| {
-            let e = match file {
-                BackendFd::Raw(raw) => opcode::Fsync::new(types::Fd(raw)).flags(flags).build(),
-                BackendFd::Fixed(idx) => opcode::Fsync::new(types::Fixed(idx.into()))
-                    .flags(flags)
-                    .build(),
-            };
-            e.user_data(key)
-        },
-        Resources::None,
-    )?;
+    let op = Op::submit(None, &request::Fsync { file, datasync }, Resources::None)?;
     Ok(RawOp { op })
 }
 
@@ -477,27 +453,16 @@ pub unsafe fn fsync(file: BackendFd, datasync: bool) -> io::Result<RawOp> {
 pub unsafe fn fallocate(file: BackendFd, mode: i32, offset: u64, len: u64) -> io::Result<RawOp> {
     let op = Op::submit(
         None,
-        |key| {
-            let e = match file {
-                BackendFd::Raw(raw) => opcode::Fallocate::new(types::Fd(raw), len)
-                    .offset(offset)
-                    .mode(mode)
-                    .build(),
-                BackendFd::Fixed(idx) => opcode::Fallocate::new(types::Fixed(idx.into()), len)
-                    .offset(offset)
-                    .mode(mode)
-                    .build(),
-            };
-            e.user_data(key)
+        &request::Fallocate {
+            file,
+            mode,
+            offset,
+            len,
         },
         Resources::None,
     )?;
     Ok(RawOp { op })
 }
-
-/// `BLOCK_URING_CMD_DISCARD` (`_IO(0x12, 0)`): the block layer's
-/// `IORING_OP_URING_CMD` discard, Linux ≥ 6.12 (`blkdev_uring_cmd`).
-const BLOCK_URING_CMD_DISCARD: u32 = 0x12 << 8;
 
 /// Discard `len` bytes of a block device at byte `offset` through the
 /// ring (`BLOCK_URING_CMD_DISCARD`) — the bdev counterpart of
@@ -515,27 +480,9 @@ const BLOCK_URING_CMD_DISCARD: u32 = 0x12 << 8;
 ///
 /// `file` must meet [`BackendFd`]'s contract.
 pub unsafe fn block_discard(file: BackendFd, offset: u64, len: u64) -> io::Result<RawOp> {
-    let mut cmd = [0u8; 16];
-    cmd[..8].copy_from_slice(&len.to_ne_bytes());
     let op = Op::submit(
         None,
-        |key| {
-            let e = match file {
-                BackendFd::Raw(raw) => {
-                    opcode::UringCmd16::new(types::Fd(raw), BLOCK_URING_CMD_DISCARD)
-                        .cmd(cmd)
-                        .addr(Some(offset))
-                        .build()
-                }
-                BackendFd::Fixed(idx) => {
-                    opcode::UringCmd16::new(types::Fixed(idx.into()), BLOCK_URING_CMD_DISCARD)
-                        .cmd(cmd)
-                        .addr(Some(offset))
-                        .build()
-                }
-            };
-            e.user_data(key)
-        },
+        &request::BlockDiscard { file, offset, len },
         Resources::None,
     )?;
     Ok(RawOp { op })
@@ -553,10 +500,10 @@ pub unsafe fn block_discard(file: BackendFd, offset: u64, len: u64) -> io::Resul
 pub unsafe fn recv_raw(fd: &SharedFd, ptr: *mut u8, len: u32) -> io::Result<RawOp> {
     let op = Op::submit_classed(
         Some(fd),
-        |key| {
-            opcode::Recv::new(types::Fd(fd.as_raw_fd()), ptr, len)
-                .build()
-                .user_data(key)
+        &request::Recv {
+            fd: fd.as_raw_fd(),
+            ptr,
+            len,
         },
         Resources::None,
         SqeClass::Recv,
@@ -577,11 +524,9 @@ pub unsafe fn recv_raw(fd: &SharedFd, ptr: *mut u8, len: u32) -> io::Result<RawO
 pub unsafe fn recvmsg_raw(fd: &SharedFd, msg: *mut libc::msghdr) -> io::Result<RawOp> {
     let op = Op::submit_classed(
         Some(fd),
-        |key| {
-            opcode::RecvMsg::new(types::Fd(fd.as_raw_fd()), msg)
-                .flags(libc::MSG_WAITALL as u32)
-                .build()
-                .user_data(key)
+        &request::RecvMsg {
+            fd: fd.as_raw_fd(),
+            msg,
         },
         Resources::None,
         SqeClass::Recv,
@@ -626,10 +571,9 @@ impl RecvMultiOp {
 pub(crate) fn recv_multi(fd: &SharedFd, bgid: u16) -> io::Result<RecvMultiOp> {
     let op = MultiOp::submit_classed(
         Some(fd),
-        |key| {
-            opcode::RecvMulti::new(types::Fd(fd.as_raw_fd()), bgid)
-                .build()
-                .user_data(key)
+        &request::RecvMulti {
+            fd: fd.as_raw_fd(),
+            bgid,
         },
         Resources::None,
         SqeClass::Recv,
@@ -648,10 +592,9 @@ pub(crate) fn recv_multi(fd: &SharedFd, bgid: u16) -> io::Result<RecvMultiOp> {
 pub unsafe fn sendmsg_raw(fd: &SharedFd, msg: *const libc::msghdr) -> io::Result<RawOp> {
     let op = Op::submit_classed(
         Some(fd),
-        |key| {
-            opcode::SendMsg::new(types::Fd(fd.as_raw_fd()), msg)
-                .build()
-                .user_data(key)
+        &request::SendMsg {
+            fd: fd.as_raw_fd(),
+            msg,
         },
         Resources::None,
         SqeClass::Send,
@@ -659,16 +602,6 @@ pub unsafe fn sendmsg_raw(fd: &SharedFd, msg: *const libc::msghdr) -> io::Result
     Ok(RawOp { op })
 }
 
-/// `IORING_SEND_ZC_REPORT_USAGE`: ask the notification CQE to report
-/// whether the kernel copied (the loopback fallback). Rides the SQE
-/// ioprio field; the io-uring crate does not re-export the constant.
-const SEND_ZC_REPORT_USAGE: u16 = 8;
-/// `IORING_SEND_VECTORIZED` (kernel ABI bit 5): make `SEND_ZC` read `addr`
-/// as an iovec array of `len` segments instead of one buffer. With
-/// `FIXED_BUF` set, every segment must lie inside the registered buffer
-/// `buf_index` — a vectored zero-copy send that reuses one registration
-/// (no per-send page-pin/IOMMU map). Rides the SQE ioprio; not in the crate.
-const SEND_VECTORIZED: u16 = 1 << 5;
 /// Notification-CQE `res` bit set when a "zero-copy" send actually
 /// copied. Bit 31 — notif results are raw flags, never an errno.
 const NOTIF_ZC_COPIED: u32 = 1 << 31;
@@ -743,11 +676,9 @@ impl Future for ZcNotif {
 pub unsafe fn sendmsg_zc_raw(fd: &SharedFd, msg: *const libc::msghdr) -> io::Result<SendZcOp> {
     let op = MultiOp::submit_classed(
         Some(fd),
-        |key| {
-            opcode::SendMsgZc::new(types::Fd(fd.as_raw_fd()), msg)
-                .ioprio(SEND_ZC_REPORT_USAGE)
-                .build()
-                .user_data(key)
+        &request::SendMsgZc {
+            fd: fd.as_raw_fd(),
+            msg,
         },
         Resources::None,
         SqeClass::Send,
@@ -777,12 +708,11 @@ pub unsafe fn send_zc_vec_fixed_raw(
 ) -> io::Result<SendZcOp> {
     let op = MultiOp::submit_classed(
         Some(fd),
-        |key| {
-            opcode::SendZc::new(types::Fd(fd.as_raw_fd()), iov.cast(), nr_segs)
-                .buf_index(Some(buf_index))
-                .zc_flags(SEND_ZC_REPORT_USAGE | SEND_VECTORIZED)
-                .build()
-                .user_data(key)
+        &request::SendZcVecFixed {
+            fd: fd.as_raw_fd(),
+            iov,
+            nr_segs,
+            buf_index,
         },
         Resources::None,
         SqeClass::Send,
@@ -803,16 +733,11 @@ pub unsafe fn read_at_raw(
 ) -> io::Result<RawOp> {
     let op = Op::submit_classed(
         None,
-        |key| {
-            let e = match file {
-                BackendFd::Raw(raw) => opcode::Read::new(types::Fd(raw), ptr, len)
-                    .offset(offset)
-                    .build(),
-                BackendFd::Fixed(idx) => opcode::Read::new(types::Fixed(idx.into()), ptr, len)
-                    .offset(offset)
-                    .build(),
-            };
-            e.user_data(key)
+        &request::Read {
+            file,
+            ptr,
+            len,
+            offset,
         },
         Resources::None,
         SqeClass::Read,
@@ -834,16 +759,11 @@ pub unsafe fn write_at_raw(
 ) -> io::Result<RawOp> {
     let op = Op::submit_classed(
         None,
-        |key| {
-            let e = match file {
-                BackendFd::Raw(raw) => opcode::Write::new(types::Fd(raw), ptr, len)
-                    .offset(offset)
-                    .build(),
-                BackendFd::Fixed(idx) => opcode::Write::new(types::Fixed(idx.into()), ptr, len)
-                    .offset(offset)
-                    .build(),
-            };
-            e.user_data(key)
+        &request::Write {
+            file,
+            ptr,
+            len,
+            offset,
         },
         Resources::None,
         SqeClass::Write,
@@ -868,18 +788,13 @@ pub unsafe fn readv_at_raw(
 ) -> io::Result<RawOp> {
     let op = Op::submit_classed(
         None,
-        |key| {
-            let e = match file {
-                BackendFd::Raw(raw) => opcode::Readv::new(types::Fd(raw), iov, n)
-                    .offset(offset)
-                    .rw_flags(rw_flags)
-                    .build(),
-                BackendFd::Fixed(idx) => opcode::Readv::new(types::Fixed(idx.into()), iov, n)
-                    .offset(offset)
-                    .rw_flags(rw_flags)
-                    .build(),
-            };
-            e.user_data(key)
+        &request::Readv {
+            file,
+            iov,
+            n,
+            offset,
+            rw_flags,
+            fixed_buf: None,
         },
         Resources::None,
         SqeClass::Read,
@@ -902,18 +817,13 @@ pub unsafe fn writev_at_raw(
 ) -> io::Result<RawOp> {
     let op = Op::submit_classed(
         None,
-        |key| {
-            let e = match file {
-                BackendFd::Raw(raw) => opcode::Writev::new(types::Fd(raw), iov, n)
-                    .offset(offset)
-                    .rw_flags(rw_flags)
-                    .build(),
-                BackendFd::Fixed(idx) => opcode::Writev::new(types::Fixed(idx.into()), iov, n)
-                    .offset(offset)
-                    .rw_flags(rw_flags)
-                    .build(),
-            };
-            e.user_data(key)
+        &request::Writev {
+            file,
+            iov,
+            n,
+            offset,
+            rw_flags,
+            fixed_buf: None,
         },
         Resources::None,
         SqeClass::Write,
@@ -939,20 +849,13 @@ pub unsafe fn readv_fixed_at_raw(
 ) -> io::Result<RawOp> {
     let op = Op::submit_classed(
         None,
-        |key| {
-            let e = match file {
-                BackendFd::Raw(raw) => opcode::ReadvFixed::new(types::Fd(raw), iov, n, buf_index)
-                    .offset(offset)
-                    .rw_flags(rw_flags)
-                    .build(),
-                BackendFd::Fixed(idx) => {
-                    opcode::ReadvFixed::new(types::Fixed(idx.into()), iov, n, buf_index)
-                        .offset(offset)
-                        .rw_flags(rw_flags)
-                        .build()
-                }
-            };
-            e.user_data(key)
+        &request::Readv {
+            file,
+            iov,
+            n,
+            offset,
+            rw_flags,
+            fixed_buf: Some(buf_index),
         },
         Resources::None,
         SqeClass::Read,
@@ -975,20 +878,13 @@ pub unsafe fn writev_fixed_at_raw(
 ) -> io::Result<RawOp> {
     let op = Op::submit_classed(
         None,
-        |key| {
-            let e = match file {
-                BackendFd::Raw(raw) => opcode::WritevFixed::new(types::Fd(raw), iov, n, buf_index)
-                    .offset(offset)
-                    .rw_flags(rw_flags)
-                    .build(),
-                BackendFd::Fixed(idx) => {
-                    opcode::WritevFixed::new(types::Fixed(idx.into()), iov, n, buf_index)
-                        .offset(offset)
-                        .rw_flags(rw_flags)
-                        .build()
-                }
-            };
-            e.user_data(key)
+        &request::Writev {
+            file,
+            iov,
+            n,
+            offset,
+            rw_flags,
+            fixed_buf: Some(buf_index),
         },
         Resources::None,
         SqeClass::Write,

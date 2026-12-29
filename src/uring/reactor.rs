@@ -26,6 +26,7 @@ use crate::uring::file::{BackendFile, FileId, closed_files};
 use crate::uring::op::{IGNORE_USER_DATA, OpEntry, Resources};
 use crate::uring::ops::SharedFd;
 use crate::uring::register_error::RegisterError;
+use crate::uring::sqe::ToSqe;
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<Reactor>>> = const { RefCell::new(None) };
@@ -424,13 +425,14 @@ impl Reactor {
         }
     }
 
-    /// Reserve a slab entry, build the SQE with its key as `user_data`,
+    /// Reserve a slab entry, build `request`'s SQE with its key as `user_data`,
     /// and push it to the SQ ring (flushing with a submit syscall only if
     /// the ring is full). The entry keeps `resources` and `fd` until the
-    /// terminal CQE.
+    /// terminal CQE. Always inlined: see `Op::submit_classed`.
+    #[inline(always)]
     pub(in crate::uring) fn submit_op(
         &self,
-        build: impl FnOnce(u64) -> squeue::Entry,
+        request: &impl ToSqe,
         resources: Resources,
         fd: Option<SharedFd>,
         class: SqeClass,
@@ -442,7 +444,7 @@ impl Reactor {
             entry.insert(OpEntry::new(resources, fd));
             key
         };
-        let sqe = build(key as u64);
+        let sqe = request.sqe().user_data(key as u64);
         if let Err(err) = self.push_sqe(&sqe, class) {
             self.slab.borrow_mut().remove(key);
             return Err(err);
@@ -750,7 +752,7 @@ impl Reactor {
 
     /// Fixed-file index for `file`, lazily registering it on first use and
     /// memoizing the result (including failure, so we never retry per-IO).
-    /// `Ok(idx)` means disk ops may address `file` via `types::Fixed`; an
+    /// `Ok(idx)` means disk ops may address `file` via `BackendFd::Fixed`; an
     /// error means fall back to the raw fd.
     ///
     /// The index is valid while `file` lives. After it is dropped, the

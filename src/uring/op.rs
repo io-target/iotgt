@@ -9,6 +9,8 @@ use std::task::{Context, Poll, Waker};
 use crate::uring::cqe::CqeResult;
 use crate::uring::ops::SharedFd;
 use crate::uring::reactor::{Reactor, SqeClass};
+use crate::uring::request::Timespec;
+use crate::uring::sqe::ToSqe;
 
 /// `user_data` sentinel for SQEs whose CQE carries no op state
 /// (e.g. ASYNC_CANCEL issued on orphaning).
@@ -25,7 +27,7 @@ pub(in crate::uring) enum Resources {
     /// One owned data buffer (read/write/recv/send).
     Buffer(Box<[u8]>),
     /// Timespec referenced by a TIMEOUT SQE.
-    Timespec(#[allow(dead_code)] Box<io_uring::types::Timespec>),
+    Timespec(#[allow(dead_code)] Box<Timespec>),
     /// msghdr + iovecs + buffers referenced by a SENDMSG SQE.
     Msg(Box<MsgResources>),
 }
@@ -166,26 +168,30 @@ impl std::fmt::Debug for Op {
 }
 
 impl Op {
-    /// Submit an SQE built by `build` (which receives the `user_data` key)
-    /// with `resources`, and a clone of `fd` if given, kept alive in the
-    /// slab entry.
+    /// Submit `request` with `resources`, and a clone of `fd` if given, kept
+    /// alive in the slab entry.
     pub(in crate::uring) fn submit(
         fd: Option<&SharedFd>,
-        build: impl FnOnce(u64) -> io_uring::squeue::Entry,
+        request: &impl ToSqe,
         resources: Resources,
     ) -> std::io::Result<Op> {
-        Self::submit_classed(fd, build, resources, SqeClass::Other)
+        Self::submit_classed(fd, request, resources, SqeClass::Other)
     }
 
     /// As [`Op::submit`], tagging the SQE for the send/recv counters.
+    ///
+    /// Always inlined, with [`Reactor::submit_op`], so that a constructor
+    /// fills in its SQE without a call. Left to the compiler, a read of
+    /// `/dev/zero` at queue depth 32 took 2 to 4% longer on some cores.
+    #[inline(always)]
     pub(in crate::uring) fn submit_classed(
         fd: Option<&SharedFd>,
-        build: impl FnOnce(u64) -> io_uring::squeue::Entry,
+        request: &impl ToSqe,
         resources: Resources,
         class: SqeClass,
     ) -> std::io::Result<Op> {
         let reactor = Reactor::current()?;
-        let key = reactor.submit_op(build, resources, fd.cloned(), class)?;
+        let key = reactor.submit_op(request, resources, fd.cloned(), class)?;
         Ok(Op {
             reactor,
             key,
@@ -242,21 +248,21 @@ impl MultiOp {
     /// As [`Op::submit`], for an op that may post many CQEs.
     pub(in crate::uring) fn submit(
         fd: Option<&SharedFd>,
-        build: impl FnOnce(u64) -> io_uring::squeue::Entry,
+        request: &impl ToSqe,
         resources: Resources,
     ) -> std::io::Result<MultiOp> {
-        Self::submit_classed(fd, build, resources, SqeClass::Other)
+        Self::submit_classed(fd, request, resources, SqeClass::Other)
     }
 
     /// As [`MultiOp::submit`], tagging the SQE for the send/recv counters.
     pub(in crate::uring) fn submit_classed(
         fd: Option<&SharedFd>,
-        build: impl FnOnce(u64) -> io_uring::squeue::Entry,
+        request: &impl ToSqe,
         resources: Resources,
         class: SqeClass,
     ) -> std::io::Result<MultiOp> {
         let reactor = Reactor::current()?;
-        let key = reactor.submit_op(build, resources, fd.cloned(), class)?;
+        let key = reactor.submit_op(request, resources, fd.cloned(), class)?;
         Ok(MultiOp {
             reactor,
             key,
