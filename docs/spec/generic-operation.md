@@ -1,7 +1,8 @@
 # Spec: a generic operation layer in `iotgt::uring`
 
-Issue [#81](https://github.com/io-target/iotgt/issues/81), step 1 of
-[#80](https://github.com/io-target/iotgt/issues/80).
+Issue [#81](https://github.com/io-target/iotgt/issues/81), part of
+[#80](https://github.com/io-target/iotgt/issues/80): the requests, a second
+driver that uses them, and a public way to submit one.
 
 ## Problem
 
@@ -29,9 +30,9 @@ built the SQE before this step. No code looks at a request to find out
 which kind it is.
 
 A second backend adds a trait of its own, an `impl` of it for each
-struct, and its own reactor. `ops.rs` stays as it is; `op.rs` names the
-trait and the reactor, so it must pick those of the backend. A build without the
-`io_uring` crate also needs its own `Completion`, with the same methods.
+struct, its own reactor and its own `Completion`, with the same methods.
+`uring/mod.rs` picks the backend; `ops.rs` and `op.rs` do not know which
+one it is.
 
 ### Requests
 
@@ -97,6 +98,52 @@ Nothing is decoded unless a caller asks.
 `Reactor` is the driver's struct. `common.rs` has those of its methods that
 use only the fields that every driver has.
 
+## The compio driver
+
+**How it is chosen.** By `--cfg iotgt_compio`, not by a Cargo feature.
+Features stay additive, and `--all-features` still builds the io_uring
+driver. `compio-driver` and `compio-buf` are dependencies only under that
+cfg, so the MSRV and every feature combination are untouched. `Cargo.lock`
+lists them all the same.
+
+**Which compio.** `compio-driver` 0.12.8 with only the feature `polling`,
+and `compio-buf` 0.8.4, from crates.io. A crate with a git dependency
+cannot be published.
+
+**What it has**, under `src/uring/compio/`:
+
+- its own trait, `ToCompio`: a request to the compio op that does it. The
+  submit path names the driver's trait through one alias, `Lower`;
+- a few ops of our own, for the requests that no op of compio fits;
+- its own reactor: a `Proactor` per thread, polled from Tokio's
+  `on_thread_park` as the ring is. The mailbox wakes it;
+- its own `Completion`, with the same methods.
+
+**One rule for a request that a driver cannot do.** It has a `Lower` on every
+driver, so callers are written once. Submitting it returns
+`io::ErrorKind::Unsupported`; nothing is queued, and no slab entry is kept.
+`probe()` says so beforehand. On compio these are `RecvMulti`, `SendMsgZc`
+and `SendZcVecFixed`, and a `Poll` for other events than `POLLIN` or
+`POLLOUT` alone, which `probe()` has no field for.
+
+**`Readv` and `Writev` on a registered buffer** run as plain `preadv2` and
+`pwritev2`. Registering a buffer succeeds but pins nothing. Their callers
+have no other path: a queue does not start without its buffer.
+
+**`Fallocate` and `BlockDiscard`** run `fallocate(2)` and the `BLKDISCARD`
+ioctl on compio's own thread pool.
+
+**A file op must not reach another file.** A job on the pool may start after
+its future is dropped and its fd closed, and another file may have the
+number by then. So each file op duplicates its fd when it is submitted, and
+the slab entry holds the duplicate. io_uring needs no such thing.
+
+**Kept:** cancellation safety. What a dropped future leaves behind stays in
+the slab entry, as on io_uring, until compio has dropped the op.
+
+**Given up on this driver:** zero allocation per op, registered buffers and
+files, zero-copy send.
+
 ## Why structs and a private trait
 
 | | structs + `ToSqe`, chosen at compile time | `enum Request` + one `match` | `Box<dyn Operation>` |
@@ -128,10 +175,21 @@ queue depth 32 2 to 3.5%.
    median of 7 runs: both within 2% of `main`.
 7. `iotgt-nvme` builds unchanged.
 8. No `enum` of the requests, and no `match` on the kind of a request.
+9. No sibling module names a driver (`tests/layering.rs`).
+10. With `--cfg iotgt_compio` the crate builds without warnings with
+    `control,harness`, and `uring_echo`, `uring_drop_stress`,
+    `blk_frontend` and the backend tests pass, deallocate and write-zeroes
+    on a regular file included.
+11. There, a test submits each request that compio cannot do and gets
+    `Unsupported`; and one drops the future of a file op, closes the fd, and
+    shows that the op did not touch another file.
+12. The compio driver's speed for the reads of point 6 is reported. There is
+    no bar for it.
 
 ## Not in this step
 
-- Any compio code or dependency, and Windows.
+- compio on Windows or macOS, RDMA on compio, tuning it, and a TLA+ model of
+  its reactor.
 - Any change to the signatures in `uring::ops`, to the op lifecycle or to
   `Reactor.model`.
 

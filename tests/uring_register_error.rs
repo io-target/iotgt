@@ -58,6 +58,7 @@ fn install(pool_bytes: usize) -> Result<Queue<u32, u32>, RegisterError> {
 }
 
 #[test]
+#[cfg_attr(iotgt_compio, ignore = "pins no buffer")]
 fn memlock_refusal_is_enomem() {
     let _lock = rlimits();
     if !memlock_binds() {
@@ -86,6 +87,7 @@ fn memlock_refusal_is_enomem() {
 
 /// The refusal path at any privilege: the kernel rejects an empty range.
 #[test]
+#[cfg_attr(iotgt_compio, ignore = "pins no buffer")]
 fn bad_buffer_is_efault() {
     let _lock = rlimits();
     let rt = runtime();
@@ -212,6 +214,7 @@ fn fixed_buffer_table_accounting() {
 }
 
 #[test]
+#[cfg_attr(iotgt_compio, ignore = "no fixed-file table")]
 fn refused_file_keeps_its_errno() {
     let _lock = rlimits();
     let rt = runtime();
@@ -233,6 +236,7 @@ fn refused_file_keeps_its_errno() {
 }
 
 #[test]
+#[cfg_attr(iotgt_compio, ignore = "no fixed-file table")]
 fn full_file_table_is_table_full() {
     let _lock = rlimits();
     let rt = runtime();
@@ -253,6 +257,7 @@ fn full_file_table_is_table_full() {
 
 /// A table the kernel refuses at ring setup is not "no kernel support".
 #[test]
+#[cfg_attr(iotgt_compio, ignore = "no fixed-file table")]
 fn refused_file_table_keeps_its_errno() {
     let _lock = rlimits();
     let null = BackendFile::new(std::fs::File::open("/dev/null").unwrap());

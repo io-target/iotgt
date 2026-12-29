@@ -26,19 +26,36 @@
 
 pub mod bufring;
 mod common;
+#[cfg(iotgt_compio)]
+mod compio;
+#[cfg(not(iotgt_compio))]
 mod cqe;
+// It has no registered files, for which `file` keeps ids.
+#[cfg_attr(iotgt_compio, allow(dead_code))]
 mod file;
 mod fixed;
 pub mod mailbox;
 mod op;
 pub mod ops;
+#[cfg(not(iotgt_compio))]
 mod probe;
+#[cfg(not(iotgt_compio))]
 mod reactor;
 mod register_error;
+// Some requests, and a registered buffer, mean nothing to it.
+#[cfg_attr(iotgt_compio, allow(dead_code))]
 mod request;
 mod runtime;
 pub mod sendbatch;
+#[cfg(not(iotgt_compio))]
 mod sqe;
+
+// The driver: what turns a request into an operation (`Lower`), how one ends,
+// and the reactor. Nothing else here says which driver it is.
+#[cfg(iotgt_compio)]
+use compio::{cqe, lower::ToCompio as Lower, probe, reactor};
+#[cfg(not(iotgt_compio))]
+use sqe::ToSqe as Lower;
 
 pub use common::{Features, ReactorStats, RingConfig};
 pub use file::BackendFile;

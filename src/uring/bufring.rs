@@ -534,6 +534,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(iotgt_compio, ignore = "no provided-buffer ring")]
     fn register_provide_consume() {
         let (a, b) = socketpair();
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
@@ -565,6 +566,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(iotgt_compio, ignore = "no provided-buffer ring")]
     fn enobufs_when_ring_drained_then_rearm() {
         // Datagram pair: each message is sized to FULLY consume one buffer, so
         // under the incremental ring the kernel marks it done (buf_more clear)
@@ -630,6 +632,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(iotgt_compio, ignore = "no provided-buffer ring")]
     fn eof_yields_none() {
         let (a, b) = socketpair();
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
@@ -643,6 +646,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(iotgt_compio, ignore = "no provided-buffer ring")]
     fn two_buffers_of_half_size() {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async {
@@ -664,6 +668,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(iotgt_compio, ignore = "no provided-buffer ring")]
     fn buffer_held_until_recv_done_and_all_borrows_released() {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async {
@@ -694,6 +699,7 @@ mod tests {
     // this wrong deadlocks recv: it blocks for a further provide that never
     // comes because every buffer is already in the kernel.
     #[test]
+    #[cfg_attr(iotgt_compio, ignore = "no provided-buffer ring")]
     fn wait_for_provide_does_not_miss_a_reprovide_since_arm() {
         fn poll_once<T>(fut: std::pin::Pin<&mut impl Future<Output = T>>) -> std::task::Poll<T> {
             let waker = std::task::Waker::noop();
@@ -737,6 +743,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(iotgt_compio, ignore = "no provided-buffer ring")]
     fn recv_done_with_no_borrows_provides_immediately() {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async {
@@ -750,6 +757,7 @@ mod tests {
     // from ring memory (the zero-copy disk-write path) lands the bytes on disk.
     // Skips on kernels without fixed-buffer support.
     #[test]
+    #[cfg_attr(iotgt_compio, ignore = "no provided-buffer ring")]
     fn write_fixed_from_ring_sub_buffer_roundtrips() {
         use std::io::Read;
         let dir = tempfile::tempdir().unwrap();

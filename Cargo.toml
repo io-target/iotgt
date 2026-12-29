@@ -68,6 +68,13 @@ os_socketaddr = { version = "0.2", optional = true }
 # The library of Verus. Moves together with the release in scripts/verus.env.
 vstd = { version = "=0.0.0-2026-11-29-0413", optional = true }
 
+# The compio driver of `uring`, in place of the io_uring one. A cfg and not a
+# feature, so that `--all-features` and the MSRV stay those of the io_uring
+# driver: compio-buf 0.8.4 builds on Rust 1.98, but not on 1.91.
+[target.'cfg(iotgt_compio)'.dependencies]
+compio-driver = { version = "0.12.8", default-features = false, features = ["polling"] }
+compio-buf = "0.8.4"
+
 [dev-dependencies]
 iotgt = { path = ".", default-features = false, features = ["test-helpers"] }
 tempfile = "3"
@@ -93,8 +100,8 @@ missing_debug_implementations = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
 # `pdd_refute`: set by scripts/verus.sh to turn on the proofs that Verus must
 # reject. `verus_only`: set by Verus alone, for the lines on loops and closures
-# in proven functions.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pdd_refute)", "cfg(verus_only)"] }
+# in proven functions. `iotgt_compio`: the driver of `uring`, see above.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pdd_refute)", "cfg(verus_only)", "cfg(iotgt_compio)"] }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "warn"
