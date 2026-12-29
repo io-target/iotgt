@@ -118,6 +118,7 @@ fn send_items(
 
 /// No zero-copy send fits the limit: every batch goes by copy.
 #[test]
+#[cfg_attr(iotgt_compio, ignore = "no zero-copy send")]
 fn every_batch_falls_back_below_one_payload() {
     let _lock = rlimits();
     if !memlock_binds() {
@@ -142,6 +143,7 @@ fn every_batch_falls_back_below_one_payload() {
 /// The limit counts what the user's other processes pin, too. With more than
 /// about 1 MiB there, the first send is refused as well: try again for a while.
 #[test]
+#[cfg_attr(iotgt_compio, ignore = "no zero-copy send")]
 fn one_batch_part_zero_copy_part_copy() {
     let _lock = rlimits();
     if !memlock_binds() {
