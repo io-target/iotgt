@@ -28,6 +28,9 @@
 //! - The pool has at most 256 threads per queue thread. If all are busy, the
 //!   next file op waits for one, and the queue thread with it. The pool's
 //!   threads inherit the CPU affinity of the queue thread.
+//! - If the pool needs a new thread and the process may not start one, the file
+//!   op ends with `EAGAIN`. compio panics then; the driver catches that, but the
+//!   panic's message is printed, and a build with `panic = "abort"` ends there.
 
 pub(in crate::uring) mod cqe;
 pub(in crate::uring) mod lower;

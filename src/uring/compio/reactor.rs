@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io;
 use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -193,16 +194,19 @@ impl Reactor {
         self.stats.note_submit();
         let flight = Flight {
             op,
-            result: Err(io::Error::from_raw_os_error(libc::ECANCELED)),
+            // What it ends with if compio drops it without a result.
+            result: Err(io::Error::from_raw_os_error(libc::EAGAIN)),
             key,
             done: Rc::clone(&self.done),
         };
         let mut proactor = self.proactor.borrow_mut();
-        let cancel = match proactor.push(flight) {
+        // The pool panics if the system refuses it a new thread.
+        let pushed = catch_unwind(AssertUnwindSafe(|| proactor.push(flight)));
+        let cancel = match pushed {
             // compio keeps the op until it has completed; we never ask for it.
-            PushEntry::Pending(op) => Some(proactor.register_cancel(&op)),
-            // Completed already: dropping the op reports it.
-            PushEntry::Ready(_) => None,
+            Ok(PushEntry::Pending(op)) => Some(proactor.register_cancel(&op)),
+            // Completed already, or no thread for it: dropping the op reports it.
+            Ok(PushEntry::Ready(_)) | Err(_) => None,
         };
         let mut cancels = self.cancels.borrow_mut();
         if cancels.len() <= key {
