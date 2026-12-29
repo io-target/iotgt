@@ -449,7 +449,7 @@ meant to be fast.
 | Waits in | `io_uring_enter` | `Proactor::poll`, from the same park hook |
 | Socket ops | the kernel's | one non-blocking call, tried at once and then each time epoll says that the fd is ready |
 | File ops | the kernel's | blocking calls on compio's thread pool, each on a duplicate of the fd that its entry holds: the call may start after the caller has closed the file |
-| Timers | `IORING_OP_TIMEOUT` | a `timerfd` |
+| Timers | `IORING_OP_TIMEOUT` | the reactor keeps the times, and polls no longer than until the next one. So a sleep needs no fd, and `drain` and teardown wait also when the process has none left |
 | Last completion of an op | its final CQE | compio drops the op, and so no longer uses it |
 | Cancelling | `ASYNC_CANCEL` | an op that waits for an fd ends at once; a call on the pool runs to its end |
 | Fixed tables | see above | a buffer slot is handed out, but pins nothing; no file slots |

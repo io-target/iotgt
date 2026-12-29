@@ -2,6 +2,7 @@
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::time::{Duration, Instant};
 
 use compio_driver::OpCode;
 use compio_driver::op::{self, Interest, RecvFlags, SendFlags};
@@ -18,6 +19,12 @@ pub trait ToCompio {
     ///
     /// `entry` is the slab entry that the op will have.
     fn op(&self, entry: &mut Entry<'_>) -> io::Result<impl OpCode + 'static>;
+
+    /// When this request completes, if it only waits for a time. The reactor
+    /// then keeps the time itself, and does not ask for an op.
+    fn deadline(&self) -> io::Result<Option<Instant>> {
+        Ok(None)
+    }
 }
 
 /// Name `file` for an op on the thread pool. The job may run after the caller
@@ -282,40 +289,21 @@ impl Edges {
 }
 
 impl ToCompio for request::Timeout {
-    /// A `timerfd`, as a queue thread runs Tokio without its time driver. It
-    /// completes with `ETIME`, as on io_uring.
-    fn op(&self, entry: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
+    fn deadline(&self) -> io::Result<Option<Instant>> {
         // SAFETY: the request's pointer is valid until the op completes.
         let request::Timespec { sec, nsec } = unsafe { *self.timespec };
-        let zero = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        let spec = libc::itimerspec {
-            it_interval: zero,
-            it_value: libc::timespec {
-                tv_sec: sec,
-                // All zero would never fire.
-                tv_nsec: if sec == 0 { nsec.max(1) } else { nsec },
-            },
-        };
-        let flags = libc::TFD_NONBLOCK | libc::TFD_CLOEXEC;
-        // SAFETY: takes no pointers.
-        let fd = check(unsafe { libc::timerfd_create(libc::CLOCK_MONOTONIC, flags) })?;
-        // The entry has it and not the op: compio drops a finished op before it
-        // takes the fd out of its epoll, which then has to be open.
-        let fd = entry.hold(fd);
-        // SAFETY: `spec` is valid for the call, and the old value may be null.
-        check(unsafe { libc::timerfd_settime(fd, 0, &raw const spec, std::ptr::null_mut()) })?;
-        Ok(Wait {
-            fd,
-            interest: Interest::Readable,
-            call: move || {
-                ready(fd, libc::POLLIN)?;
-                Err(io::Error::from_raw_os_error(libc::ETIME))
-            },
-            more: None,
-        })
+        if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        // An `Instant` has an end; 136 years from now is as good as never.
+        let secs = sec.cast_unsigned().min(u32::MAX.into());
+        let wait = Duration::from_secs(secs) + Duration::from_nanos(nsec.cast_unsigned());
+        Ok(Some(Instant::now() + wait))
+    }
+
+    /// Never asked for: see `deadline`.
+    fn op(&self, _: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
+        unsupported()
     }
 }
 
