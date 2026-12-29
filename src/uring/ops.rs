@@ -199,8 +199,10 @@ start! {
 
 /// Submit any [`Request`] and return its future.
 ///
-/// The other functions of this module are this one for callers who want
-/// something kept alive: a buffer or the fd. It keeps nothing.
+/// It keeps nothing alive. Of the other functions of this module, those that
+/// take an owned buffer (`Box<[u8]>`) keep that, and those that take a
+/// [`SharedFd`] keep the fd. One that takes a [`BackendFd`] keeps nothing,
+/// either.
 ///
 /// # Errors
 ///

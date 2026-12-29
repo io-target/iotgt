@@ -9,7 +9,9 @@
 //!   registered files. Registering a buffer succeeds but pins nothing, and the
 //!   ops that name one do plain vectored I/O.
 //! - Zero-copy send and multishot recv return `Unsupported`, and
-//!   [`probe()`](crate::uring::probe) says so.
+//!   [`probe()`](crate::uring::probe) says so. A transport must ask it before
+//!   it turns zero-copy send on: `StreamSender` does not fall back to a plain
+//!   send if the submit itself fails, and the connection ends.
 //! - `read_at` and `write_at` need a file that can seek: a pipe or a socket
 //!   gives `ESPIPE`.
 //! - `recvmsg_raw` does not wait until its iovecs are full.
