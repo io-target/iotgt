@@ -10,7 +10,7 @@ const NOTIF_ZC_COPIED: u32 = 1 << 31;
 ///
 /// It stores the CQE as it came, but only this file knows what the bits mean.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::uring) struct Completion {
+pub struct Completion {
     /// Raw CQE `res` field: ≥ 0 on success, `-errno` on failure.
     result: i32,
     /// Raw CQE flags (`IORING_CQE_F_*`).
@@ -24,7 +24,7 @@ impl Completion {
 
     /// Convert the raw result into an `io::Result`, mapping negative
     /// values to their errno.
-    pub(in crate::uring) fn io(self) -> io::Result<u32> {
+    pub fn io(self) -> io::Result<u32> {
         if self.result < 0 {
             Err(io::Error::from_raw_os_error(-self.result))
         } else {
@@ -35,26 +35,26 @@ impl Completion {
 
     /// Whether the kernel will post further CQEs for this op
     /// (`IORING_CQE_F_MORE`, multishot).
-    pub(in crate::uring) fn more(self) -> bool {
+    pub fn more(self) -> bool {
         io_uring::cqueue::more(self.flags)
     }
 
     /// The id of the provided buffer this completion filled, if it names one,
     /// and whether the kernel goes on filling that buffer
     /// (`IORING_CQE_F_BUF_MORE`).
-    pub(in crate::uring) fn ring_buffer(self) -> Option<(u16, bool)> {
+    pub fn ring_buffer(self) -> Option<(u16, bool)> {
         let bid = io_uring::cqueue::buffer_select(self.flags)?;
         Some((bid, io_uring::cqueue::buffer_more(self.flags)))
     }
 
     /// For the notification of a zero-copy send: whether the kernel copied
     /// the data after all.
-    pub(in crate::uring) fn zc_copied(self) -> bool {
+    pub fn zc_copied(self) -> bool {
         self.result as u32 & NOTIF_ZC_COPIED != 0
     }
 
     /// For an accept: the new fd, which nobody owns yet, if it succeeded.
-    pub(in crate::uring) fn accepted_fd(self) -> Option<RawFd> {
+    pub fn accepted_fd(self) -> Option<RawFd> {
         (self.result >= 0).then_some(self.result)
     }
 }

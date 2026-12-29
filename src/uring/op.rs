@@ -227,6 +227,22 @@ impl Drop for Op {
     }
 }
 
+/// A future that a request can be submitted for, with nothing for the slab
+/// entry to own but the fd.
+pub trait Start: Sized {
+    /// Submit `request`; the slab entry keeps a clone of `fd`, if given.
+    ///
+    /// # Safety
+    ///
+    /// As `ops::submit`, except for `fd`.
+    #[doc(hidden)]
+    unsafe fn start(
+        fd: Option<&SharedFd>,
+        request: &impl Lower,
+        class: SqeClass,
+    ) -> std::io::Result<Self>;
+}
+
 /// Handle to one submitted multishot operation (multishot accept, ...).
 pub(in crate::uring) struct MultiOp {
     reactor: Rc<Reactor>,
@@ -244,16 +260,7 @@ impl std::fmt::Debug for MultiOp {
 }
 
 impl MultiOp {
-    /// As [`Op::submit`], for an op that may post many CQEs.
-    pub(in crate::uring) fn submit(
-        fd: Option<&SharedFd>,
-        request: &impl Lower,
-        resources: Resources,
-    ) -> std::io::Result<MultiOp> {
-        Self::submit_classed(fd, request, resources, SqeClass::Other)
-    }
-
-    /// As [`MultiOp::submit`], tagging the SQE for the send/recv counters.
+    /// As [`Op::submit_classed`], for an op that may post many CQEs.
     pub(in crate::uring) fn submit_classed(
         fd: Option<&SharedFd>,
         request: &impl Lower,

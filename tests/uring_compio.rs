@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use iotgt::uring::bufring::BufRing;
 use iotgt::uring::ops::{BackendFd, SharedFd};
-use iotgt::uring::{BackendFile, QueueRuntime, RegisterError, RingConfig, ops, probe};
+use iotgt::uring::{BackendFile, QueueRuntime, RegisterError, RingConfig, ops, probe, request};
 
 fn runtime() -> QueueRuntime {
     QueueRuntime::new(RingConfig::default()).unwrap()
@@ -39,9 +39,21 @@ fn requests_it_cannot_do_are_unsupported() {
         let msg: libc::msghdr = unsafe { std::mem::zeroed() };
         // SAFETY: `msg` outlives the call, which submits nothing.
         assert_unsupported(&rt, unsafe { ops::sendmsg_zc_raw(&fd, &raw const msg) });
+        let (raw, msg) = (fd.as_raw_fd(), &raw const msg);
+        let request = request::SendMsgZc { fd: raw, msg };
+        // SAFETY: as above.
+        assert_unsupported(&rt, unsafe { ops::submit(&request) });
         // SAFETY: no segment is named.
         let op = unsafe { ops::send_zc_vec_fixed_raw(&fd, std::ptr::null(), 0, 0) };
         assert_unsupported(&rt, op);
+        let request = request::SendZcVecFixed {
+            fd: raw,
+            iov: std::ptr::null(),
+            nr_segs: 0,
+            buf_index: 0,
+        };
+        // SAFETY: as above.
+        assert_unsupported(&rt, unsafe { ops::submit(&request) });
         assert_unsupported(&rt, BufRing::new(0, 8192));
         assert_unsupported(
             &rt,

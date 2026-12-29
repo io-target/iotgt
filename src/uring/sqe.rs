@@ -27,7 +27,7 @@ const _: () = assert!(
 );
 
 /// How io_uring does a request.
-pub(in crate::uring) trait ToSqe {
+pub trait ToSqe {
     /// The SQE of this request; the reactor sets its `user_data`.
     fn sqe(&self) -> squeue::Entry;
 }
@@ -180,19 +180,27 @@ impl ToSqe for request::SendZcVecFixed {
 
 impl ToSqe for request::Accept {
     fn sqe(&self) -> squeue::Entry {
-        let fd = types::Fd(self.fd);
-        if self.multi {
-            opcode::AcceptMulti::new(fd).build()
-        } else {
-            opcode::Accept::new(fd, std::ptr::null_mut(), std::ptr::null_mut()).build()
-        }
+        let null = std::ptr::null_mut();
+        opcode::Accept::new(types::Fd(self.fd), null, null.cast()).build()
+    }
+}
+
+impl ToSqe for request::AcceptMulti {
+    fn sqe(&self) -> squeue::Entry {
+        opcode::AcceptMulti::new(types::Fd(self.fd)).build()
     }
 }
 
 impl ToSqe for request::Poll {
     fn sqe(&self) -> squeue::Entry {
+        opcode::PollAdd::new(types::Fd(self.fd), self.events).build()
+    }
+}
+
+impl ToSqe for request::PollMulti {
+    fn sqe(&self) -> squeue::Entry {
         opcode::PollAdd::new(types::Fd(self.fd), self.events)
-            .multi(self.multi)
+            .multi(true)
             .build()
     }
 }
