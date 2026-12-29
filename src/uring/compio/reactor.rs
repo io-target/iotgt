@@ -8,7 +8,7 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use compio_driver::{Cancel, Decision, Extra, OpCode, OpType, Proactor, PushEntry};
 use slab::Slab;
@@ -126,6 +126,9 @@ pub struct Reactor {
     /// How to cancel the op of each slab key; does nothing once it completed.
     cancels: RefCell<Vec<Option<Cancel>>>,
     done: Done,
+    /// When each sleep ends, with its slab key. A `timerfd` for each would need
+    /// a free fd, and teardown must be able to wait without one.
+    timers: RefCell<Vec<(Instant, usize)>>,
     pub(in crate::uring) slab: RefCell<Slab<OpEntry>>,
     pub(in crate::uring) stats: StatCells,
     /// Transport park-probes (`add_park_probe`), run by [`Self::park`] before
@@ -152,6 +155,7 @@ impl Reactor {
                 proactor: ManuallyDrop::new(RefCell::new(proactor)),
                 cancels: RefCell::default(),
                 done: Done::default(),
+                timers: RefCell::default(),
                 slab: RefCell::new(Slab::with_capacity(config.cq_entries as usize)),
                 stats: StatCells::default(),
                 park_probes: RefCell::default(),
@@ -164,7 +168,7 @@ impl Reactor {
 
     /// Reserve a slab entry and hand `request`'s op to compio, which starts it
     /// at once. The entry keeps `resources` and `fd` until compio has dropped
-    /// the op.
+    /// the op. A sleep only gets an entry and a time in `timers`.
     pub(in crate::uring) fn submit_op(
         &self,
         request: &impl ToCompio,
@@ -172,6 +176,12 @@ impl Reactor {
         mut fd: Option<SharedFd>,
         class: SqeClass,
     ) -> io::Result<usize> {
+        if let Some(end) = request.deadline()? {
+            let key = self.slab_mut().insert(OpEntry::new(resources, fd));
+            self.count_sqe(class);
+            self.timers.borrow_mut().push((end, key));
+            return Ok(key);
+        }
         let key = self.slab_ref().vacant_key();
         let op = request.op(&mut Entry {
             fd: &mut fd,
@@ -204,7 +214,8 @@ impl Reactor {
 
     /// Mark an op whose future was dropped. The entry (and its resources)
     /// stays alive until compio has dropped the op, which a cancel hastens if
-    /// it waits for an fd. A call on the thread pool runs to its end.
+    /// it waits for an fd. A call on the thread pool runs to its end. The
+    /// entry of a sleep is freed at once.
     pub(in crate::uring) fn orphan(&self, key: usize) {
         {
             let mut slab = self.slab_mut();
@@ -214,7 +225,12 @@ impl Reactor {
             while let Some(result) = entry.pop_result() {
                 entry.discard(result);
             }
-            if entry.terminated {
+            let mut timers = self.timers.borrow_mut();
+            let timer = timers.iter().position(|&(_, k)| k == key);
+            if let Some(i) = timer {
+                timers.swap_remove(i);
+            }
+            if entry.terminated || timer.is_some() {
                 slab.remove(key);
                 return;
             }
@@ -248,7 +264,12 @@ impl Reactor {
                 return;
             } else {
                 StatCells::bump(&self.stats.parks);
-                Duration::from_secs(PARK_SAFETY_SECS)
+                let safety = Duration::from_secs(PARK_SAFETY_SECS);
+                let timers = self.timers.borrow();
+                let next = timers.iter().map(|&(end, _)| end).min();
+                next.map_or(safety, |end| {
+                    safety.min(end.saturating_duration_since(Instant::now()))
+                })
             };
             match self.poll(wait) {
                 Ok(()) => {}
@@ -264,8 +285,20 @@ impl Reactor {
         }
     }
 
+    /// Collect completions, those of the sleeps that have ended among them.
+    /// Sleeps come second, so that they never keep compio from being polled.
     fn poll(&self, wait: Duration) -> io::Result<()> {
-        self.proactor.borrow_mut().poll(Some(wait))
+        let res = self.proactor.borrow_mut().poll(Some(wait));
+        let mut timers = self.timers.borrow_mut();
+        if !timers.is_empty() {
+            let now = Instant::now();
+            // `ETIME`, as on io_uring.
+            let ended = Completion::new(&Err(io::Error::from_raw_os_error(libc::ETIME)), false);
+            for (_, key) in timers.extract_if(.., |&mut (end, _)| end <= now) {
+                self.done.borrow_mut().push_back((key, ended));
+            }
+        }
+        res
     }
 
     /// Route each new completion to its slab entry. Returns the number of

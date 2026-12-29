@@ -24,6 +24,7 @@
 //!   call returns.
 //! - Each file op holds a second fd until it is reaped, so `RLIMIT_NOFILE` must
 //!   leave room for all that are in flight. Without it they fail with `EMFILE`.
+//!   A sleep needs no fd.
 //! - The pool has at most 256 threads per queue thread. If all are busy, the
 //!   next file op waits for one, and the queue thread with it. The pool's
 //!   threads inherit the CPU affinity of the queue thread.
