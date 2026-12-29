@@ -6,15 +6,12 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::uring::common::SqeClass;
 use crate::uring::cqe::Completion;
 use crate::uring::ops::SharedFd;
-use crate::uring::reactor::{Reactor, SqeClass};
+use crate::uring::reactor::Reactor;
 use crate::uring::request::Timespec;
 use crate::uring::sqe::ToSqe;
-
-/// `user_data` sentinel for SQEs whose CQE carries no op state
-/// (e.g. ASYNC_CANCEL issued on orphaning).
-pub(in crate::uring) const IGNORE_USER_DATA: u64 = u64::MAX;
 
 /// Resources owned by the slab entry while the kernel may still reference
 /// them. They are released (or handed back to the caller) only once the

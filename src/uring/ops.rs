@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
+use crate::uring::common::SqeClass;
 use crate::uring::op::{MsgResources, MultiOp, Op, Resources};
-use crate::uring::reactor::SqeClass;
 use crate::uring::request::{self, Timespec};
 
 /// A socket or other fd that ring ops keep open until the kernel is done

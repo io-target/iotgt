@@ -4,58 +4,7 @@ use std::io;
 
 use io_uring::{IoUring, Probe, opcode};
 
-/// io_uring capabilities of the running kernel that iotgt cares about.
-#[derive(Debug, Clone, Copy)]
-#[allow(missing_docs)]
-pub struct Features {
-    /// `SINGLE_ISSUER | DEFER_TASKRUN` ring creation works (6.1+).
-    pub defer_taskrun: bool,
-    pub recv: bool,
-    pub send: bool,
-    pub sendmsg: bool,
-    pub send_zc: bool,
-    pub sendmsg_zc: bool,
-    pub accept: bool,
-    pub accept_multi: bool,
-    pub read: bool,
-    pub write: bool,
-    pub readv: bool,
-    pub writev: bool,
-    /// Vectored fixed-buffer reads (6.15+); every queue needs them.
-    pub readv_fixed: bool,
-    /// Vectored fixed-buffer writes (6.15+); every queue needs them.
-    pub writev_fixed: bool,
-    pub fsync: bool,
-    pub fallocate: bool,
-    pub timeout: bool,
-    pub async_cancel: bool,
-    /// Provided-buffer-ring registration is available (phase-2 multishot
-    /// recv).
-    pub buf_ring: bool,
-    /// Multishot `RECV` opcode is available (provided-buffer-ring recv).
-    pub recv_multi: bool,
-}
-
-impl Features {
-    /// Everything the phase-1 data path requires.
-    pub fn phase1_ok(&self) -> bool {
-        self.defer_taskrun
-            && self.recv
-            && self.send
-            && self.sendmsg
-            && self.accept_multi
-            && self.read
-            && self.write
-            && self.readv
-            && self.writev
-            && self.readv_fixed
-            && self.writev_fixed
-            && self.fsync
-            && self.fallocate
-            && self.timeout
-            && self.async_cancel
-    }
-}
+use crate::uring::common::Features;
 
 /// Probe the running kernel.
 pub fn probe() -> io::Result<Features> {
