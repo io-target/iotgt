@@ -25,6 +25,7 @@
 //! See `docs/architecture.md` ("Reactor") for the full design.
 
 pub mod bufring;
+mod common;
 mod cqe;
 mod file;
 mod fixed;
@@ -39,13 +40,14 @@ mod runtime;
 pub mod sendbatch;
 mod sqe;
 
+pub use common::{Features, ReactorStats, RingConfig};
 pub use file::BackendFile;
 pub use fixed::FixedBuffer;
 #[cfg(feature = "harness")]
 pub(crate) use fixed::fixed_buffers_free;
 pub(crate) use fixed::register_fixed_buffer;
-pub use probe::{Features, probe};
-pub use reactor::{Reactor, ReactorStats, RingConfig};
+pub use probe::probe;
+pub use reactor::Reactor;
 pub use register_error::RegisterError;
 pub use runtime::QueueRuntime;
 

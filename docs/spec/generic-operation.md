@@ -87,6 +87,16 @@ counts as a storage read.
 
 Nothing is decoded unless a caller asks.
 
+## The reactor in two parts
+
+| File | What it has |
+|---|---|
+| `common.rs` | what does not name io_uring: the counters, `SqeClass`, `RingConfig`, the limits, the slot tables, the park-probes, `Features`, the thread's current reactor |
+| `reactor.rs`, `sqe.rs`, `probe.rs`, `cqe.rs` | the io_uring driver |
+
+`Reactor` is the driver's struct. `common.rs` has those of its methods that
+use only the fields that every driver has.
+
 ## Why structs and a private trait
 
 | | structs + `ToSqe`, chosen at compile time | `enum Request` + one `match` | `Box<dyn Operation>` |
@@ -104,8 +114,7 @@ queue depth 32 2 to 3.5%.
 
 ## Acceptance
 
-1. Two commits, the requests then `Completion`; each builds and passes
-   the tests alone.
+1. Each commit builds and passes the tests alone.
 2. No file in `uring` but `sqe.rs` names an io_uring opcode for an
    operation. The reactor and the feature probe keep the ones they use for
    cancel and probing.
@@ -125,7 +134,6 @@ queue depth 32 2 to 3.5%.
 - Any compio code or dependency, and Windows.
 - Any change to the signatures in `uring::ops`, to the op lifecycle or to
   `Reactor.model`.
-- Moving the stats, the slot table or the park probes out of the reactor.
 
 ## Later: making the layer public
 
