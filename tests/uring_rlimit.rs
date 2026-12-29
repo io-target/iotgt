@@ -1,4 +1,4 @@
-//! Ops while the process has no fd left.
+//! Ops while the process has no fd or no thread left.
 
 use std::fs::File;
 use std::io::Write as _;
@@ -51,5 +51,37 @@ fn drain_waits_without_a_free_fd() {
         ops::sleep(Duration::from_millis(1)).unwrap().await.unwrap();
         drop(limit);
         writer.join().unwrap();
+    });
+}
+
+/// A file op for which the pool can start no thread ends with an error, and
+/// leaves nothing in flight. The next one works again.
+#[cfg(iotgt_compio)]
+#[test]
+fn a_file_op_without_a_thread_fails() {
+    let _lock = rlimits();
+    let zero = File::open("/dev/zero").unwrap();
+    let mut buf = [1; 512];
+    let rt = runtime();
+    rt.block_on(async {
+        let mut read = async || {
+            let file = BackendFd::Raw(zero.as_raw_fd());
+            // SAFETY: `zero` and `buf` outlive the read, which is awaited here.
+            unsafe { ops::read_at_raw(file, buf.as_mut_ptr(), 512, 0) }
+                .unwrap()
+                .await
+        };
+        {
+            let _limit = LowLimit::new(libc::RLIMIT_NPROC, 1);
+            if std::thread::Builder::new().spawn(|| ()).is_ok() {
+                eprintln!("root is above RLIMIT_NPROC; skipping");
+                return;
+            }
+            let err = read().await.unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EAGAIN));
+            rt.reactor().drain().await;
+            assert_eq!(rt.reactor().pending_ops(), 0);
+        }
+        assert_eq!(read().await.unwrap(), 512);
     });
 }

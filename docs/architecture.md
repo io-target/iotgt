@@ -459,10 +459,11 @@ meant to be fast.
 So the invariant "no steady-state allocation, no locks, no atomic
 read-modify-write on the IO path" holds only for the io_uring driver:
 compio allocates each op, and its thread pool uses locks. The model below
-describes only the io_uring driver, too. Two limits of the pool: it has at
+describes only the io_uring driver, too. Limits of the pool: it has at
 most 256 threads per queue thread, and if all are busy the next file op
 holds up the queue thread; and its threads inherit the queue thread's CPU
-affinity. The module doc of `src/uring/compio/` lists the other differences.
+affinity. If the system refuses it a new thread, the file op ends with
+`EAGAIN`. The module doc of `src/uring/compio/` lists the other differences.
 
 ### 4.1 The entry-ownership model
 
