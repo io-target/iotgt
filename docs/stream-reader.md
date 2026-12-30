@@ -32,7 +32,7 @@ reassembly and dispatch stay in the transport.
   - [3.2 `read_direct_vectored`: large tail into the slot](#32-read_direct_vectored-large-tail-into-the-slot)
   - [3.3 Safety and cancellation](#33-safety-and-cancellation)
 - [4. Ring mode](#4-ring-mode)
-  - [4.1 The ring (`src/uring/bufring.rs`)](#41-the-ring-srcuringbufringrs)
+  - [4.1 The ring (`iotgt-io/src/bufring.rs`)](#41-the-ring-iotgt-iosrcbufringrs)
   - [4.2 `fill` in ring mode](#42-fill-in-ring-mode)
   - [4.3 Retaining a payload in place (transport side)](#43-retaining-a-payload-in-place-transport-side)
 - [5. Invariants](#5-invariants)
@@ -79,11 +79,10 @@ flowchart LR
 So the shared part of the receive path is a byte source that the
 transport pulls from.
 
-The reader uses only `iotgt::uring` (`ops::recv`, `ops::recvmsg_raw`,
+The reader uses only `iotgt_io` (`ops::recv`, `ops::recvmsg_raw`,
 `ops::recv_multi`, `BufRing`). It uses nothing from `iotgt::engine`.
-`ops::recv_multi` and the ring's recv bookkeeping (section 4.1) are
-crate-private: the reader turns the ring offsets into slices, so it must
-be the only code that moves them.
+The reader turns the offsets of the ring (section 4.1) into slices, so it
+must be the only code that moves them: the two calls that do are `unsafe`.
 
 ## 2. Two backing modes
 
@@ -190,7 +189,7 @@ The reader keeps no op across calls, so it has no `Drop` tripwire
 
 ## 4. Ring mode
 
-### 4.1 The ring (`src/uring/bufring.rs`)
+### 4.1 The ring (`iotgt-io/src/bufring.rs`)
 
 `BufRing::for_connection(ring_bytes)` builds a provided-buffer ring for
 **one** connection. A shared ring is unsafe: a recv CQE gives only
@@ -205,15 +204,15 @@ userspace, so two readers would mix their bytes.
 | `bgid` | From a thread-local pool (64 ids); freed on drop |
 | Size | `ring_bytes` per connection, chosen by the transport (`iotgt-nvme`: `--recv-buf-mb`, default 0 = off). 8 GiB or more is refused with `InvalidInput`: the size of a sub-buffer must fit `u32` |
 
-Buffer bookkeeping. Only `borrow` and `release` are public; the reader
-alone makes the other calls:
+Buffer bookkeeping. A transport makes only the calls `borrow` and
+`release`; the reader alone makes the others:
 
-| Call | Visibility | Effect |
+| Call | `unsafe` | Effect |
 |---|---|---|
-| `recv_off(bid)` / `recv_advance(bid, len)` | crate | Where the next chunk of `bid` starts |
-| `recv_done(bid)` | crate | Reader is done with `bid`. Re-provide now if no borrows, else mark `awaiting` |
-| `borrow(bid)` / `release(bid)` | public; `release` is `unsafe` | A retained write holds `bid`. The last `release` re-provides if `awaiting` |
-| `provide_gen()` / `wait_for_provide(since)` | crate | Park the reader until a buffer comes back |
+| `recv_off(bid)` / `recv_advance(bid, len)` | `recv_advance` | Where the next chunk of `bid` starts |
+| `recv_done(bid)` | yes | Reader is done with `bid`. Re-provide now if no borrows, else mark `awaiting` |
+| `borrow(bid)` / `release(bid)` | `release` | A retained write holds `bid`. The last `release` re-provides if `awaiting` |
+| `provide_gen()` / `wait_for_provide(since)` | no | Park the reader until a buffer comes back |
 
 ### 4.2 `fill` in ring mode
 
@@ -261,7 +260,7 @@ Which payloads qualify is the transport's rule (`iotgt-nvme`:
 
 The borrow is released when the slot's data drops at `release_tag`. It
 goes through the `RingProvider` handle, so `iotgt::engine` does not
-depend on `iotgt::uring`.
+depend on `iotgt_io`.
 
 `BufRing::release` and `RingProvider::release` are `unsafe`. Each call
 must give up a borrow the caller holds, because an extra release hands
@@ -298,7 +297,7 @@ release, so a transport writes `unsafe` only inside its
 | Direction | push: drain work, ship | pull: read, decode, branch |
 | Protocol seam | staging closure the harness calls | byte source the transport calls |
 | Slot knowledge | generic `C`/`W`; calls `release_tag` | none |
-| Uses | `iotgt::engine` + `iotgt::uring` | `iotgt::uring` only |
+| Uses | `iotgt::engine` + `iotgt_io` | `iotgt_io` only |
 | Hard part | ZC notif lifetime, double buffer, anti-deadlock | raw-pointer `MSG_WAITALL` recv; ring offsets and `ENOBUFS` park |
 | State held across awaits | ZC notifs -> `Drop` tripwire | none -> no tripwire |
 | Digest | computed while staging, over slot segments | computed by the transport |

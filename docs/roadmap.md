@@ -14,7 +14,7 @@ shared `iotgt::harness` make a transport a set of six pieces on its own
 
 NBD is no longer the planned next frontend, and iSCSI may come later. A
 ceph-osd style consumer is a possible next user; it would reuse mainly
-`uring`, `stream`, `rdma` and `backend` rather than the per-tag
+`iotgt-io`, `stream`, `rdma` and `backend` rather than the per-tag
 `queue`/`harness` shape.
 
 | Transport | Status |
@@ -88,7 +88,7 @@ and 4 are worth doing before the next frontend starts.
    `into_std()` to `OwnedFd` hand-off are identical in `iotgt-nvme`'s
    [`src/tcp/transport.rs`](https://github.com/io-target/iotgt-nvme/blob/main/src/tcp/transport.rs)
    and the blk frontend. Want: a small `harness` helper.
-8. **`uring::ops::send` has no send-all.** A frontend that does not use
+8. **`iotgt_io::ops::send` has no send-all.** A frontend that does not use
    `StreamSender` writes its own short-send resume loop.
 9. **`GET_STATS` does not say whether a thread's pool is up.** The
    torn-down state is recognisable only as `fixed_bufs_free: null` with
@@ -115,9 +115,9 @@ marker counts only for a model with trace replay.
 | # | Target | Tool | What it is to state | Stays trusted | Status |
 |---|--------|------|---------------------|---------------|--------|
 | 1 | `cpus` proved whole, and the gate that checks it | Verus | no panic and no overflow in every function Verus can read; for `set`, `clear` and `test` also which CPUs are in the set, if that can be said with `CpuSet::words` private | what parses text or calls the OS: `from_cpulist`, `topology.rs`, `thread.rs` | [#58](https://github.com/io-target/iotgt/issues/58) |
-| 2 | `uring/sendbatch.rs`: `fits`, `arena_tail`, `push_arena`, `advance_iovecs` | Verus | the bytes used never exceed the arena; the walk over a short send stays inside each iovec entry | `libc::iovec`, the pointer step | open; see [#59](https://github.com/io-target/iotgt/issues/59) |
+| 2 | `iotgt-io/src/sendbatch.rs`: `fits`, `arena_tail`, `push_arena`, `advance_iovecs` | Verus | the bytes used never exceed the arena; the walk over a short send stays inside each iovec entry | `libc::iovec`, the pointer step | open; see [#59](https://github.com/io-target/iotgt/issues/59) |
 | 3 | `rdma/wr.rs`: `fill_sges`, `post_sge_runs` | Verus | each length fits its segment, the lengths sum to the request, and the remote address does not wrap | `ibv_sge` | open. No test runs these two |
-| 4 | `uring/bufring.rs`: the buffer offset, the ring slot index, the size of a buffer | Verus | offset and index stay in range, and the size fits its `u32` | the pointer step | open; see [#60](https://github.com/io-target/iotgt/issues/60) |
+| 4 | `iotgt-io/src/bufring.rs`: the buffer offset, the ring slot index, the size of a buffer | Verus | offset and index stay in range, and the size fits its `u32` | the pointer step | open; see [#60](https://github.com/io-target/iotgt/issues/60) |
 | 5 | `stream`: what is left of a chunk in `fill_bid`, the arena split in `StreamSender::new`; the resume loop of `read_direct_vectored` shares its walk with target 2 | Verus | offsets stay inside the chunk and the arena | the length the kernel reports | open |
 | 6 | Trace replay for `src/queue/Teardown.model`, from a new recording test at the model's size | TLA+ | a recorded teardown is a behaviour of the model, and a falsified one is refused | - | open |
 | 7 | A model of the buffer ring, with replay from its unit tests | TLA+ | no buffer goes back to the kernel while a write still reads it, and no wait for a buffer misses its wake-up | the kernel's side of the ring | open |
@@ -137,8 +137,8 @@ Rules for all of them:
   or branch on the IO path. A change to a data structure or a loop needs
   a measured fio run in `iotgt-nvme` before and after. `cpus` is not on
   the IO path.
-- Not targets: `rdma/stats.rs`, `uring/fixed.rs` and `uring/ops.rs`. None
-  has arithmetic that reaches `unsafe`.
+- Not targets: `rdma/stats.rs`, and `fixed.rs` and `ops.rs` of
+  `iotgt-io`. None has arithmetic that reaches `unsafe`.
 
 What each target would cost, with sources, is in
 [`docs/research/verification-targets.md`](https://github.com/io-target/iotgt/blob/research/verification-targets/docs/research/verification-targets.md)

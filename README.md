@@ -6,10 +6,6 @@ what a storage frontend (a block protocol over TCP or RDMA) composes:
 - **engine** — the queue engine: a fixed command-slot array with one
   persistent task per tag, a per-queue buffer pool, connection permits,
   the `Backend` trait. No IO, no dependencies.
-- **uring** — a per-thread io_uring reactor (`SINGLE_ISSUER |
-  DEFER_TASKRUN`) and op futures under a Tokio current-thread runtime;
-  idle waits are one `submit_and_wait`. Cross-thread entry goes only
-  through a mailbox.
 - **cpus** — locality-aware even CPU grouping (NUMA / cluster / SMT)
   for pinning queue threads.
 - **stream** — the zero-copy-aware gather-send harness (`StreamSender`)
@@ -25,6 +21,13 @@ what a storage frontend (a block protocol over TCP or RDMA) composes:
   CPU pinning, generic over a `Transport`.
 - **rdma** — an RDMA verbs / RDMA-CM layer: CM listener, reactor-driven
   CQ reaping, work-request helpers and stats.
+
+All I/O goes through [`iotgt-io`](iotgt-io/README.md), a crate of its own in
+this repository: a per-thread io_uring reactor (`SINGLE_ISSUER |
+DEFER_TASKRUN`) and op futures under a Tokio current-thread runtime; idle
+waits are one `submit_and_wait`. Cross-thread entry goes only through a
+mailbox. `iotgt`'s signatures carry `iotgt_io` types, so a frontend depends
+on both crates.
 
 The library names no protocol: a frontend plugs in through the
 `Transport` trait (harness), `CtlOps` (control) and `CmAdmit` (RDMA
@@ -47,6 +50,7 @@ features off:
 
 ```toml
 iotgt = { version = "0.1", default-features = false, features = ["control", "harness"] }
+iotgt-io = "0.1"
 ```
 
 ## Requirements
@@ -80,8 +84,9 @@ NVMe/RDMA target, is the existing production frontend.
 ## Building and testing
 
 ```sh
-cargo test                                                    # everything; needs rdma-core
+cargo test                                                    # both crates; needs rdma-core
 cargo test --no-default-features --features control,harness   # no rdma-core needed
+cargo test -p iotgt-io                                        # the I/O layer alone
 cargo doc --no-default-features --features control,harness --no-deps --open
 ```
 
@@ -97,12 +102,13 @@ cargo doc --no-default-features --features control,harness --no-deps --open
 
 ## Status
 
-Early development. Not yet published on crates.io; the crate is set up
-to be publishable (`cargo publish --dry-run` passes in CI). Until a
-release, depend on it from git:
+Early development. Not yet published on crates.io; both crates are set up
+to be publishable (`cargo publish --dry-run` passes). Until a
+release, depend on them from git:
 
 ```toml
 iotgt = { git = "https://github.com/io-target/iotgt", default-features = false, features = ["control", "harness"] }
+iotgt-io = { git = "https://github.com/io-target/iotgt" }
 ```
 
 The earlier history is in the archived
