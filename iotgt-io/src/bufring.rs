@@ -76,6 +76,7 @@ impl Drop for AlignedMem {
 
 /// One received chunk: which ring buffer the kernel filled, how many
 /// bytes, and whether the multishot is still armed.
+#[cfg(feature = "unstable")]
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct RecvChunk {
@@ -262,13 +263,9 @@ impl BufRing {
     }
 
     /// The buffer group id to pass to `recv_multi`.
+    #[cfg(feature = "unstable")]
     pub fn bgid(&self) -> u16 {
         self.bgid
-    }
-
-    /// Number of buffers (== ring entries).
-    pub fn nbufs(&self) -> u16 {
-        NBUFS
     }
 
     /// Per-buffer capacity in bytes.
@@ -355,6 +352,7 @@ impl BufRing {
 
     /// Current provide generation (bumped on every re-provide); snapshot at
     /// recv-arm time and pass to [`wait_for_provide`](Self::wait_for_provide).
+    #[cfg(feature = "unstable")]
     pub fn provide_gen(&self) -> u64 {
         self.provide_gen.get()
     }
@@ -378,6 +376,7 @@ impl BufRing {
     ///
     /// A ring has one consumer, so only one task may wait here: a second one
     /// takes the place of the first, which is then not woken.
+    #[cfg(feature = "unstable")]
     pub async fn wait_for_provide(&self, since: u64) {
         std::future::poll_fn(|cx| {
             if self.provide_gen.get() != since {
@@ -427,6 +426,7 @@ impl BufRing {
     /// ring). A recv CQE for `bid` carrying `len` bytes places that data at
     /// `buf(bid) + recv_off(bid)`; after consuming it the reader calls
     /// [`recv_advance`](Self::recv_advance).
+    #[cfg(feature = "unstable")]
     pub fn recv_off(&self, bid: u16) -> usize {
         self.recv_off[(bid & BUF_MASK) as usize].get()
     }
@@ -446,6 +446,7 @@ impl BufRing {
     /// reader takes the bytes at [`recv_off`](Self::recv_off) for received
     /// ones: a wrong offset makes it read memory outside the buffer, or bytes
     /// that the kernel still writes.
+    #[cfg(feature = "unstable")]
     pub unsafe fn recv_advance(&self, bid: u16, len: usize) {
         let i = (bid & BUF_MASK) as usize;
         self.recv_off[i].set(self.recv_off[i].get() + len);
@@ -464,6 +465,7 @@ impl BufRing {
     /// read what the buffer held, except under a [`borrow`](Self::borrow).
     /// Otherwise the kernel holds the buffer twice, or refills it, and
     /// overwrites bytes that safe code still reads.
+    #[cfg(feature = "unstable")]
     pub unsafe fn recv_done(&self, bid: u16) {
         let i = (bid & BUF_MASK) as usize;
         if self.pending[i].get() == 0 {
@@ -531,7 +533,7 @@ fn free_bgid(bgid: u16) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "unstable"))]
 mod tests {
     use super::*;
     use crate::{QueueRuntime, RingConfig, ops};
@@ -571,7 +573,6 @@ mod tests {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async move {
             let ring = BufRing::new(7, 256 * 1024).unwrap();
-            assert_eq!(ring.nbufs(), 2);
             send_all(&b, b"hello buf_ring");
 
             let a = ops::SharedFd::new(a);
@@ -616,8 +617,6 @@ mod tests {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async move {
             let ring = BufRing::new(3, 8 * RECV_BUF_SIZE).unwrap();
-            let n = ring.nbufs();
-            assert_eq!(n, 2);
             let full = vec![0xCDu8; ring.buf_size() as usize];
 
             let a = ops::SharedFd::new(a);
@@ -626,7 +625,7 @@ mod tests {
             // Consume one buffer per datagram without recycling, draining
             // the group exactly.
             let mut held = Vec::new();
-            for _ in 0..n {
+            for _ in 0..NBUFS {
                 send_all(&b, &full);
                 match op.next().await {
                     Some(Ok(chunk)) => {
@@ -696,7 +695,6 @@ mod tests {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async {
             let ring = BufRing::new(11, 4 * 1024 * 1024).unwrap();
-            assert_eq!(ring.nbufs(), 2);
             assert_eq!(ring.buf_size(), 2 * 1024 * 1024);
         });
     }

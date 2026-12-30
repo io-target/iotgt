@@ -143,6 +143,7 @@ impl ToSqe for request::RecvMsg {
     }
 }
 
+#[cfg(feature = "unstable")]
 impl ToSqe for request::RecvMulti {
     fn sqe(&self) -> squeue::Entry {
         opcode::RecvMulti::new(types::Fd(self.fd), self.bgid).build()

@@ -81,6 +81,7 @@ pub struct Readv {
     /// The flags of `preadv2(2)`, `RWF_*`.
     pub rw_flags: i32,
     /// The registered buffer that every buffer of `iov` lies in, if any.
+    #[cfg_attr(all(iotgt_compio, not(feature = "unstable")), allow(dead_code))]
     pub fixed_buf: Option<u16>,
 }
 
@@ -104,6 +105,7 @@ pub struct Writev {
     /// The flags of `pwritev2(2)`, `RWF_*`.
     pub rw_flags: i32,
     /// The registered buffer that every buffer of `iov` lies in, if any.
+    #[cfg_attr(all(iotgt_compio, not(feature = "unstable")), allow(dead_code))]
     pub fixed_buf: Option<u16>,
 }
 
@@ -192,6 +194,7 @@ impl Request for RecvMsg {
 
 /// Many completions, each with a buffer of the provided-buffer ring `bgid`.
 /// Not public: `ops::recv_multi` is the way to submit it.
+#[cfg(feature = "unstable")]
 #[derive(Clone, Copy)]
 #[cfg_attr(iotgt_compio, allow(dead_code))] // which has no such ring
 pub(crate) struct RecvMulti {
@@ -233,6 +236,7 @@ impl Request for SendMsg {
 /// As [`SendMsg`], without copying the data. It completes twice: with the
 /// result of the send, then when the memory is free again.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(all(iotgt_compio, not(feature = "unstable")), allow(dead_code))]
 pub struct SendMsgZc {
     /// The socket.
     pub fd: RawFd,
@@ -247,6 +251,7 @@ impl Request for SendMsgZc {
 
 /// As [`SendMsgZc`], from a registered buffer.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(all(iotgt_compio, not(feature = "unstable")), allow(dead_code))]
 pub struct SendZcVecFixed {
     /// The socket.
     pub fd: RawFd,

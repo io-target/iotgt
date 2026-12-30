@@ -42,7 +42,10 @@ mod probe;
 #[cfg(not(iotgt_compio))]
 mod reactor;
 mod register_error;
+#[cfg(feature = "unstable")]
 pub mod request;
+#[cfg(not(feature = "unstable"))]
+mod request;
 mod runtime;
 pub mod sendbatch;
 #[cfg(not(iotgt_compio))]
@@ -254,61 +257,6 @@ mod tests {
 /// use iotgt_io::BackendFd;
 /// ```
 ///
-/// Moving a `BufRing`'s recv bookkeeping is `unsafe`: `StreamReader` turns
-/// its offsets into slices, so a wrong call lets safe code read memory that
-/// the kernel rewrites.
-///
-/// ```compile_fail,E0133
-/// fn f(ring: &iotgt_io::bufring::BufRing) { ring.recv_advance(0, 1 << 20); }
-/// ```
-///
-/// ```compile_fail,E0133
-/// fn f(ring: &iotgt_io::bufring::BufRing) { ring.recv_done(0); }
-/// ```
-///
-/// The request of `ops::recv_multi` is private.
-///
-/// ```compile_fail,E0603
-/// use iotgt_io::request::RecvMulti;
-/// ```
-///
-/// Only this crate can add a request: the trait behind `Request`, which says
-/// how the driver does one, has no public path.
-///
-/// ```compile_fail,E0277
-/// struct Mine;
-/// impl iotgt_io::request::Request for Mine {
-///     type Op = iotgt_io::ops::RawOp;
-/// }
-/// ```
-///
-/// ```compile_fail,E0603
-/// use iotgt_io::Lower;
-/// ```
-///
-/// Nor can another crate call the method that lowers a request: it would get
-/// a value of the driver's own.
-///
-/// ```compile_fail,E0624
-/// fn f<R: iotgt_io::request::Request>(request: &R) {
-#[cfg_attr(not(iotgt_compio), doc = "    let _ = request.sqe();")]
-#[cfg_attr(iotgt_compio, doc = "    let _ = request.deadline();")]
-/// }
-/// ```
-///
-/// `recv_multi` is `unsafe`: a second consumer of a ring makes its reader turn
-/// the wrong bytes into slices.
-///
-/// ```compile_fail,E0133
-/// fn f(fd: &iotgt_io::ops::SharedFd) { let _ = iotgt_io::ops::recv_multi(fd, 0); }
-/// ```
-///
-/// `submit` is `unsafe`: it keeps neither the memory nor the fd of a request.
-///
-/// ```compile_fail,E0133
-/// let _ = iotgt_io::ops::submit(&iotgt_io::request::Accept { fd: 0 });
-/// ```
-///
 /// Releasing a recv-ring borrow is `unsafe`: an extra release hands the buffer
 /// back to the kernel while a write still reads it.
 ///
@@ -377,3 +325,97 @@ mod tests {
 /// ```
 #[cfg(doctest)]
 mod api_shape {}
+
+/// Without the feature `unstable`, nothing it holds has a path.
+///
+/// ```compile_fail,E0603
+/// use iotgt_io::request::Read;
+/// ```
+///
+/// ```compile_fail,E0603
+/// use iotgt_io::ops::submit;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use iotgt_io::ops::{RecvMultiOp, recv_multi};
+/// ```
+///
+/// ```compile_fail,E0432
+/// use iotgt_io::bufring::RecvChunk;
+/// ```
+///
+/// ```compile_fail,E0599
+/// fn f(ring: &iotgt_io::bufring::BufRing) { unsafe { ring.recv_done(0) } }
+/// ```
+#[cfg(all(doctest, not(feature = "unstable")))]
+mod api_shape_stable {}
+
+/// What `api_shape` checks, for the items behind the feature `unstable`.
+///
+/// Moving a `BufRing`'s recv bookkeeping is `unsafe`: `StreamReader` turns
+/// its offsets into slices, so a wrong call lets safe code read memory that
+/// the kernel rewrites.
+///
+/// ```compile_fail,E0133
+/// fn f(ring: &iotgt_io::bufring::BufRing) { ring.recv_advance(0, 1 << 20); }
+/// ```
+///
+/// ```compile_fail,E0133
+/// fn f(ring: &iotgt_io::bufring::BufRing) { ring.recv_done(0); }
+/// ```
+///
+/// The request of `ops::recv_multi` is private.
+///
+/// ```compile_fail,E0603
+/// use iotgt_io::request::RecvMulti;
+/// ```
+///
+/// Only this crate can add a request: the trait behind `Request`, which says
+/// how the driver does one, has no public path.
+///
+/// ```compile_fail,E0277
+/// struct Mine;
+/// impl iotgt_io::request::Request for Mine {
+///     type Op = iotgt_io::ops::RawOp;
+/// }
+/// ```
+///
+/// ```compile_fail,E0603
+/// use iotgt_io::Lower;
+/// ```
+///
+/// Nor can another crate call the method that lowers a request: it would get
+/// a value of the driver's own. As stable Rust takes any error for the expected
+/// one, the first of the two blocks shows that the rest of the call compiles.
+///
+/// ```
+/// fn f<R: iotgt_io::request::Request>(request: &R) {
+///     let _ = unsafe { iotgt_io::ops::submit(request) };
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// fn f<R: iotgt_io::request::Request>(request: &R) {
+#[cfg_attr(not(iotgt_compio), doc = "    let _ = request.sqe();")]
+#[cfg_attr(iotgt_compio, doc = "    let _ = request.deadline();")]
+/// }
+/// ```
+///
+/// `recv_multi` is `unsafe`: a second consumer of a ring makes its reader turn
+/// the wrong bytes into slices.
+///
+/// ```
+/// fn f(fd: &iotgt_io::ops::SharedFd) { let _ = unsafe { iotgt_io::ops::recv_multi(fd, 0) }; }
+/// ```
+///
+/// ```compile_fail,E0133
+/// fn f(fd: &iotgt_io::ops::SharedFd) { let _ = iotgt_io::ops::recv_multi(fd, 0); }
+/// ```
+///
+/// `submit` is `unsafe`: it keeps neither the memory nor the fd of a request.
+///
+/// ```compile_fail,E0133
+/// let _ = iotgt_io::ops::submit(&iotgt_io::request::Accept { fd: 0 });
+/// ```
+#[cfg(all(doctest, feature = "unstable"))]
+mod api_shape_unstable {}

@@ -55,7 +55,8 @@ test-helpers = ["iotgt-io/test-helpers"]
 verify = ["dep:vstd"]
 
 [dependencies]
-iotgt-io = { path = "iotgt-io", version = "0.1.0" }
+# This exact version: `unstable` may change in any release.
+iotgt-io = { path = "iotgt-io", version = "=0.1.0", features = ["unstable"] }
 libc = "0.2"
 tokio = { version = "1", default-features = false, features = ["rt"] }
 serde = { version = "1", features = ["derive"], optional = true }

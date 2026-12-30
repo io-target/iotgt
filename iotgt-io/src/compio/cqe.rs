@@ -31,6 +31,7 @@ impl Completion {
     }
 
     /// Always `None`: there are no provided buffers.
+    #[cfg(feature = "unstable")]
     pub fn ring_buffer(self) -> Option<(u16, bool)> {
         None
     }

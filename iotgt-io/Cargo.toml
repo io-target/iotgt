@@ -1,6 +1,6 @@
 [package]
 name = "iotgt-io"
-description = "Per-thread io_uring reactor under a Tokio current-thread runtime: op futures, request structs, buffer rings, cross-thread mailbox"
+description = "Per-thread io_uring reactor under a Tokio current-thread runtime: op futures, buffer rings, cross-thread mailbox"
 version.workspace = true
 publish = true
 edition.workspace = true
@@ -11,12 +11,15 @@ authors.workspace = true
 keywords = ["io-uring", "async", "reactor", "tokio"]
 categories = ["asynchronous", "os::linux-apis"]
 documentation = "https://docs.rs/iotgt-io"
-# testing/tlc.sh of the repository checks the TLA+ model.
-exclude = ["*.model/"]
+# Only the repository uses these: testing/tlc.sh checks the TLA+ model, and
+# scripts/public-api.sh the listings of the public API.
+exclude = ["*.model/", "api/"]
 
 [features]
 ## Internal counters for integration tests. Never enable in production.
 test-helpers = []
+## The request layer and the receive protocol, which may change in any release.
+unstable = []
 
 [dependencies]
 io-uring = "0.7"
@@ -33,6 +36,10 @@ compio-buf = "0.8.4"
 
 [dev-dependencies]
 tempfile = "3"
+
+[[test]]
+name = "uring_submit"
+required-features = ["unstable"]
 
 [lints]
 workspace = true
