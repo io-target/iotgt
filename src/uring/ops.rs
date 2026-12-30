@@ -1,8 +1,5 @@
 //! Operation constructors and their futures.
 //!
-//! A constructor says what it wants as a [`Request`]; the driver knows how to
-//! do it. [`submit`] takes any request.
-//!
 //! Owned-buffer ops move a `Box<[u8]>` into the reactor for the op's
 //! lifetime and hand it back on completion — safe under arbitrary future
 //! cancellation, used by the control path and tests. Raw ops carry only a
@@ -23,10 +20,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use crate::uring::Lower;
-use crate::uring::common::SqeClass;
-use crate::uring::op::{MsgResources, MultiOp, Op, Resources, Start};
-use crate::uring::request::{self, Request, Timespec};
+use io_uring::{opcode, types};
+
+use crate::uring::op::{MsgResources, MultiOp, Op, Resources};
+use crate::uring::reactor::SqeClass;
 
 /// A socket or other fd that ring ops keep open until the kernel is done
 /// with it.
@@ -117,7 +114,7 @@ impl std::fmt::Debug for SharedFd {
 ///
 /// Mirrors the fixed-buffer pattern: the backend best-effort registers its
 /// [`BackendFile`](crate::uring::BackendFile) once per thread in the
-/// reactor's fixed-file table and addresses it by index (`Fixed`) so
+/// reactor's fixed-file table and addresses it by index (`types::Fixed`) so
 /// the kernel skips the per-IO fd lookup; `Raw` is the plain non-registered
 /// fallback.
 ///
@@ -172,94 +169,6 @@ impl Future for RawOp {
     }
 }
 
-macro_rules! start {
-    ($($future:ident: $handle:ident, $resources:ident;)*) => {$(
-        impl Start for $future {
-            #[inline(always)] // as `Op::submit_classed`
-            unsafe fn start(
-                fd: Option<&SharedFd>,
-                request: &impl Lower,
-                class: SqeClass,
-            ) -> io::Result<$future> {
-                let op = $handle::submit_classed(fd, request, Resources::$resources, class)?;
-                Ok($future { op })
-            }
-        }
-    )*};
-}
-
-start! {
-    RawOp: Op, None;
-    Accept: Op, Accept;
-    AcceptMulti: MultiOp, Accept;
-    PollMulti: MultiOp, None;
-    Sleep: Op, None;
-    SendZcOp: MultiOp, None;
-}
-
-/// Submit any [`Request`] and return its future.
-///
-/// It keeps nothing alive. Of the other functions of this module, those that
-/// take an owned buffer (`Box<[u8]>`) keep that, and those that take a
-/// [`SharedFd`] keep the fd. One that takes a [`BackendFd`] keeps nothing,
-/// either.
-///
-/// # Errors
-///
-/// [`Unsupported`](io::ErrorKind::Unsupported) if the driver cannot do this
-/// request. [`probe`](crate::uring::probe) says beforehand which kinds these
-/// are; the compio driver also refuses a [`BackendFd::Fixed`], and a poll for
-/// anything but `POLLIN` or `POLLOUT` alone. An operation that the kernel
-/// lacks fails when its future is awaited. `submit` also fails
-/// without a [`QueueRuntime`](crate::uring::QueueRuntime) on this thread. After
-/// an error nothing is in flight.
-///
-/// # Safety
-///
-/// Until the operation's last completion, each pointer in `request` must be
-/// valid as its field says, and each fd in it must be open (a
-/// [`BackendFd`] must meet its contract). If the future is dropped earlier,
-/// that is *later* than the drop: [`Reactor::drain`] tells when nothing is in
-/// flight any more.
-///
-/// [`Reactor::drain`]: crate::uring::Reactor::drain
-///
-/// ```
-/// use std::os::fd::AsRawFd;
-/// use iotgt::uring::ops::{BackendFd, submit};
-/// use iotgt::uring::{QueueRuntime, RingConfig, request};
-///
-/// let zero = std::fs::File::open("/dev/zero")?;
-/// let mut buf = [1u8; 512];
-/// let read = request::Read {
-///     file: BackendFd::Raw(zero.as_raw_fd()),
-///     ptr: buf.as_mut_ptr(),
-///     len: 512,
-///     offset: 0,
-/// };
-/// let rt = QueueRuntime::new(RingConfig::default())?;
-/// // SAFETY: `zero` and `buf` outlive the read, which is awaited here.
-/// let n = rt.block_on(async { unsafe { submit(&read) }?.await })?;
-/// assert_eq!((n, buf), (512, [0; 512]));
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[inline(always)] // as `Op::submit_classed`
-pub unsafe fn submit<R: Request>(request: &R) -> io::Result<R::Op> {
-    // SAFETY: the caller's contract is the same.
-    unsafe { submit_on(None, request) }
-}
-
-/// As [`submit`], but the op's slab entry keeps a clone of `fd`.
-///
-/// # Safety
-///
-/// As [`submit`], except for `fd`.
-#[inline(always)] // as `Op::submit_classed`
-unsafe fn submit_on<R: Request>(fd: Option<&SharedFd>, request: &R) -> io::Result<R::Op> {
-    // SAFETY: the caller's contract is the same.
-    unsafe { R::Op::start(fd, request, R::CLASS) }
-}
-
 /// Read from `fd` at `offset` into an owned buffer.
 ///
 /// For non-seekable fds (sockets via [`recv`], pipes, eventfds) pass
@@ -269,11 +178,11 @@ pub fn read_at(fd: &SharedFd, mut buf: Box<[u8]>, offset: u64) -> io::Result<Buf
     let ptr = buf.as_mut_ptr();
     let op = Op::submit(
         Some(fd),
-        &request::Read {
-            file: BackendFd::Raw(fd.as_raw_fd()),
-            ptr,
-            len,
-            offset,
+        |key| {
+            opcode::Read::new(types::Fd(fd.as_raw_fd()), ptr, len)
+                .offset(offset)
+                .build()
+                .user_data(key)
         },
         Resources::Buffer(buf),
     )?;
@@ -286,11 +195,11 @@ pub fn write_at(fd: &SharedFd, buf: Box<[u8]>, offset: u64) -> io::Result<BufOp>
     let ptr = buf.as_ptr();
     let op = Op::submit(
         Some(fd),
-        &request::Write {
-            file: BackendFd::Raw(fd.as_raw_fd()),
-            ptr,
-            len,
-            offset,
+        |key| {
+            opcode::Write::new(types::Fd(fd.as_raw_fd()), ptr, len)
+                .offset(offset)
+                .build()
+                .user_data(key)
         },
         Resources::Buffer(buf),
     )?;
@@ -303,10 +212,10 @@ pub fn recv(fd: &SharedFd, mut buf: Box<[u8]>) -> io::Result<BufOp> {
     let ptr = buf.as_mut_ptr();
     let op = Op::submit_classed(
         Some(fd),
-        &request::Recv {
-            fd: fd.as_raw_fd(),
-            ptr,
-            len,
+        |key| {
+            opcode::Recv::new(types::Fd(fd.as_raw_fd()), ptr, len)
+                .build()
+                .user_data(key)
         },
         Resources::Buffer(buf),
         SqeClass::Recv,
@@ -320,10 +229,10 @@ pub fn send(fd: &SharedFd, buf: Box<[u8]>) -> io::Result<BufOp> {
     let ptr = buf.as_ptr();
     let op = Op::submit_classed(
         Some(fd),
-        &request::Send {
-            fd: fd.as_raw_fd(),
-            ptr,
-            len,
+        |key| {
+            opcode::Send::new(types::Fd(fd.as_raw_fd()), ptr, len)
+                .build()
+                .user_data(key)
         },
         Resources::Buffer(buf),
         SqeClass::Send,
@@ -354,11 +263,13 @@ pub fn send_vectored(
     payload: Box<[u8]>,
 ) -> io::Result<SendVectored> {
     let msg = MsgResources::new_send(header, payload);
+    let msghdr_ptr: *const libc::msghdr = &msg.msghdr;
     let op = Op::submit_classed(
         Some(fd),
-        &request::SendMsg {
-            fd: fd.as_raw_fd(),
-            msg: &msg.msghdr,
+        |key| {
+            opcode::SendMsg::new(types::Fd(fd.as_raw_fd()), msghdr_ptr)
+                .build()
+                .user_data(key)
         },
         Resources::Msg(msg),
         SqeClass::Send,
@@ -389,8 +300,20 @@ impl Future for Accept {
 /// Accept one connection on a listening socket. If the future is dropped, a
 /// connection that the kernel accepted for it is closed.
 pub fn accept(fd: &SharedFd) -> io::Result<Accept> {
-    // SAFETY: it names no memory, and the op's slab entry keeps the fd open.
-    unsafe { submit_on(Some(fd), &request::Accept { fd: fd.as_raw_fd() }) }
+    let op = Op::submit(
+        Some(fd),
+        |key| {
+            opcode::Accept::new(
+                types::Fd(fd.as_raw_fd()),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+            .build()
+            .user_data(key)
+        },
+        Resources::Accept,
+    )?;
+    Ok(Accept { op })
 }
 
 /// Stream of accepted connections from a multishot accept.
@@ -416,8 +339,16 @@ impl AcceptMulti {
 /// Multishot accept: one SQE, a CQE per incoming connection. Dropping the
 /// stream closes the accepted connections that nobody took from it.
 pub fn accept_multi(fd: &SharedFd) -> io::Result<AcceptMulti> {
-    // SAFETY: it names no memory, and the op's slab entry keeps the fd open.
-    unsafe { submit_on(Some(fd), &request::AcceptMulti { fd: fd.as_raw_fd() }) }
+    let op = MultiOp::submit(
+        Some(fd),
+        |key| {
+            opcode::AcceptMulti::new(types::Fd(fd.as_raw_fd()))
+                .build()
+                .user_data(key)
+        },
+        Resources::Accept,
+    )?;
+    Ok(AcceptMulti { op })
 }
 
 /// Future of a ring timer.
@@ -431,11 +362,12 @@ impl Future for Sleep {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let (result, _) = ready!(self.op.poll_single(cx));
-        Poll::Ready(match result.io() {
-            // ETIME is the normal "timer fired" completion.
-            Err(err) if err.raw_os_error() != Some(libc::ETIME) => Err(err),
-            _ => Ok(()),
-        })
+        match result.result {
+            // -ETIME is the normal "timer fired" completion.
+            0 => Poll::Ready(Ok(())),
+            err if err == -libc::ETIME => Poll::Ready(Ok(())),
+            err => Poll::Ready(Err(io::Error::from_raw_os_error(-err))),
+        }
     }
 }
 
@@ -446,16 +378,16 @@ impl Future for Sleep {
 /// completion-channel fd — through the same `submit_and_wait` park as its IO,
 /// instead of busy-polling that fd.
 pub fn poll_add(fd: &SharedFd, events: u32) -> io::Result<RawOp> {
-    // SAFETY: it names no memory, and the op's slab entry keeps the fd open.
-    unsafe {
-        submit_on(
-            Some(fd),
-            &request::Poll {
-                fd: fd.as_raw_fd(),
-                events,
-            },
-        )
-    }
+    let op = Op::submit(
+        Some(fd),
+        |key| {
+            opcode::PollAdd::new(types::Fd(fd.as_raw_fd()), events)
+                .build()
+                .user_data(key)
+        },
+        Resources::None,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// Stream of readiness events from a multishot `IORING_OP_POLL_ADD`: one SQE,
@@ -479,30 +411,31 @@ impl PollMulti {
 /// Multishot poll: one SQE, a CQE each time `fd` is ready for `events` (e.g.
 /// `libc::POLLIN`). See [`poll_add`] for the one-shot form.
 pub fn poll_add_multi(fd: &SharedFd, events: u32) -> io::Result<PollMulti> {
-    // SAFETY: it names no memory, and the op's slab entry keeps the fd open.
-    unsafe {
-        submit_on(
-            Some(fd),
-            &request::PollMulti {
-                fd: fd.as_raw_fd(),
-                events,
-            },
-        )
-    }
+    let op = MultiOp::submit(
+        Some(fd),
+        |key| {
+            opcode::PollAdd::new(types::Fd(fd.as_raw_fd()), events)
+                .multi(true)
+                .build()
+                .user_data(key)
+        },
+        Resources::None,
+    )?;
+    Ok(PollMulti { op })
 }
 
 /// Sleep via `IORING_OP_TIMEOUT` — the only timer primitive on queue
 /// threads (Tokio's time driver is disabled there).
 pub fn sleep(duration: Duration) -> io::Result<Sleep> {
-    let timespec = Box::new(Timespec {
-        sec: duration.as_secs() as i64,
-        nsec: duration.subsec_nanos().into(),
-    });
+    let timespec = Box::new(
+        types::Timespec::new()
+            .sec(duration.as_secs())
+            .nsec(duration.subsec_nanos()),
+    );
+    let timespec_ptr: *const types::Timespec = &*timespec;
     let op = Op::submit(
         None,
-        &request::Timeout {
-            timespec: &*timespec,
-        },
+        |key| opcode::Timeout::new(timespec_ptr).build().user_data(key),
         Resources::Timespec(timespec),
     )?;
     Ok(Sleep { op })
@@ -514,8 +447,25 @@ pub fn sleep(duration: Duration) -> io::Result<Sleep> {
 ///
 /// `file` must meet [`BackendFd`]'s contract.
 pub unsafe fn fsync(file: BackendFd, datasync: bool) -> io::Result<RawOp> {
-    // SAFETY: the caller's contract is that of `submit`.
-    unsafe { submit(&request::Fsync { file, datasync }) }
+    let flags = if datasync {
+        types::FsyncFlags::DATASYNC
+    } else {
+        types::FsyncFlags::empty()
+    };
+    let op = Op::submit(
+        None,
+        |key| {
+            let e = match file {
+                BackendFd::Raw(raw) => opcode::Fsync::new(types::Fd(raw)).flags(flags).build(),
+                BackendFd::Fixed(idx) => opcode::Fsync::new(types::Fixed(idx.into()))
+                    .flags(flags)
+                    .build(),
+            };
+            e.user_data(key)
+        },
+        Resources::None,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// `fallocate(2)` via the ring (`FALLOC_FL_*` modes: punch-hole,
@@ -525,16 +475,29 @@ pub unsafe fn fsync(file: BackendFd, datasync: bool) -> io::Result<RawOp> {
 ///
 /// `file` must meet [`BackendFd`]'s contract.
 pub unsafe fn fallocate(file: BackendFd, mode: i32, offset: u64, len: u64) -> io::Result<RawOp> {
-    // SAFETY: the caller's contract is that of `submit`.
-    unsafe {
-        submit(&request::Fallocate {
-            file,
-            mode,
-            offset,
-            len,
-        })
-    }
+    let op = Op::submit(
+        None,
+        |key| {
+            let e = match file {
+                BackendFd::Raw(raw) => opcode::Fallocate::new(types::Fd(raw), len)
+                    .offset(offset)
+                    .mode(mode)
+                    .build(),
+                BackendFd::Fixed(idx) => opcode::Fallocate::new(types::Fixed(idx.into()), len)
+                    .offset(offset)
+                    .mode(mode)
+                    .build(),
+            };
+            e.user_data(key)
+        },
+        Resources::None,
+    )?;
+    Ok(RawOp { op })
 }
+
+/// `BLOCK_URING_CMD_DISCARD` (`_IO(0x12, 0)`): the block layer's
+/// `IORING_OP_URING_CMD` discard, Linux ≥ 6.12 (`blkdev_uring_cmd`).
+const BLOCK_URING_CMD_DISCARD: u32 = 0x12 << 8;
 
 /// Discard `len` bytes of a block device at byte `offset` through the
 /// ring (`BLOCK_URING_CMD_DISCARD`) — the bdev counterpart of
@@ -552,8 +515,30 @@ pub unsafe fn fallocate(file: BackendFd, mode: i32, offset: u64, len: u64) -> io
 ///
 /// `file` must meet [`BackendFd`]'s contract.
 pub unsafe fn block_discard(file: BackendFd, offset: u64, len: u64) -> io::Result<RawOp> {
-    // SAFETY: the caller's contract is that of `submit`.
-    unsafe { submit(&request::BlockDiscard { file, offset, len }) }
+    let mut cmd = [0u8; 16];
+    cmd[..8].copy_from_slice(&len.to_ne_bytes());
+    let op = Op::submit(
+        None,
+        |key| {
+            let e = match file {
+                BackendFd::Raw(raw) => {
+                    opcode::UringCmd16::new(types::Fd(raw), BLOCK_URING_CMD_DISCARD)
+                        .cmd(cmd)
+                        .addr(Some(offset))
+                        .build()
+                }
+                BackendFd::Fixed(idx) => {
+                    opcode::UringCmd16::new(types::Fixed(idx.into()), BLOCK_URING_CMD_DISCARD)
+                        .cmd(cmd)
+                        .addr(Some(offset))
+                        .build()
+                }
+            };
+            e.user_data(key)
+        },
+        Resources::None,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// Receive into caller-managed memory (queue-slot buffers).
@@ -566,17 +551,17 @@ pub unsafe fn block_discard(file: BackendFd, offset: u64, len: u64) -> io::Resul
 /// keep the memory alive until [`crate::uring::Reactor::drain`] (or queue
 /// teardown) confirms no ops are pending.
 pub unsafe fn recv_raw(fd: &SharedFd, ptr: *mut u8, len: u32) -> io::Result<RawOp> {
-    // SAFETY: the caller sees to the memory, and the op's slab entry to the fd.
-    unsafe {
-        submit_on(
-            Some(fd),
-            &request::Recv {
-                fd: fd.as_raw_fd(),
-                ptr,
-                len,
-            },
-        )
-    }
+    let op = Op::submit_classed(
+        Some(fd),
+        |key| {
+            opcode::Recv::new(types::Fd(fd.as_raw_fd()), ptr, len)
+                .build()
+                .user_data(key)
+        },
+        Resources::None,
+        SqeClass::Recv,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// Vectored receive into caller-managed iovecs described by a `msghdr`,
@@ -590,16 +575,18 @@ pub unsafe fn recv_raw(fd: &SharedFd, ptr: *mut u8, len: u32) -> io::Result<RawO
 /// remain valid and unaliased for writes until this op's terminal CQE has
 /// been reaped — same contract as [`recv_raw`].
 pub unsafe fn recvmsg_raw(fd: &SharedFd, msg: *mut libc::msghdr) -> io::Result<RawOp> {
-    // SAFETY: the caller sees to the memory, and the op's slab entry to the fd.
-    unsafe {
-        submit_on(
-            Some(fd),
-            &request::RecvMsg {
-                fd: fd.as_raw_fd(),
-                msg,
-            },
-        )
-    }
+    let op = Op::submit_classed(
+        Some(fd),
+        |key| {
+            opcode::RecvMsg::new(types::Fd(fd.as_raw_fd()), msg)
+                .flags(libc::MSG_WAITALL as u32)
+                .build()
+                .user_data(key)
+        },
+        Resources::None,
+        SqeClass::Recv,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// Stream of received chunks from a multishot recv backed by a
@@ -617,10 +604,11 @@ impl RecvMultiOp {
     pub(crate) async fn next(&mut self) -> Option<io::Result<crate::uring::bufring::RecvChunk>> {
         let result = std::future::poll_fn(|cx| self.op.poll_next(cx)).await?;
         let more = result.more();
+        let buf_more = io_uring::cqueue::buffer_more(result.flags);
         match result.io() {
             Ok(0) => None, // EOF
-            Ok(len) => match result.ring_buffer() {
-                Some((bid, buf_more)) => Some(Ok(crate::uring::bufring::RecvChunk {
+            Ok(len) => match io_uring::cqueue::buffer_select(result.flags) {
+                Some(bid) => Some(Ok(crate::uring::bufring::RecvChunk {
                     bid,
                     len,
                     more,
@@ -638,9 +626,10 @@ impl RecvMultiOp {
 pub(crate) fn recv_multi(fd: &SharedFd, bgid: u16) -> io::Result<RecvMultiOp> {
     let op = MultiOp::submit_classed(
         Some(fd),
-        &request::RecvMulti {
-            fd: fd.as_raw_fd(),
-            bgid,
+        |key| {
+            opcode::RecvMulti::new(types::Fd(fd.as_raw_fd()), bgid)
+                .build()
+                .user_data(key)
         },
         Resources::None,
         SqeClass::Recv,
@@ -657,17 +646,32 @@ pub(crate) fn recv_multi(fd: &SharedFd, bgid: u16) -> io::Result<RecvMultiOp> {
 /// remain valid (reads only) until this op's terminal CQE has been
 /// reaped — same contract as [`recv_raw`].
 pub unsafe fn sendmsg_raw(fd: &SharedFd, msg: *const libc::msghdr) -> io::Result<RawOp> {
-    // SAFETY: the caller sees to the memory, and the op's slab entry to the fd.
-    unsafe {
-        submit_on(
-            Some(fd),
-            &request::SendMsg {
-                fd: fd.as_raw_fd(),
-                msg,
-            },
-        )
-    }
+    let op = Op::submit_classed(
+        Some(fd),
+        |key| {
+            opcode::SendMsg::new(types::Fd(fd.as_raw_fd()), msg)
+                .build()
+                .user_data(key)
+        },
+        Resources::None,
+        SqeClass::Send,
+    )?;
+    Ok(RawOp { op })
 }
+
+/// `IORING_SEND_ZC_REPORT_USAGE`: ask the notification CQE to report
+/// whether the kernel copied (the loopback fallback). Rides the SQE
+/// ioprio field; the io-uring crate does not re-export the constant.
+const SEND_ZC_REPORT_USAGE: u16 = 8;
+/// `IORING_SEND_VECTORIZED` (kernel ABI bit 5): make `SEND_ZC` read `addr`
+/// as an iovec array of `len` segments instead of one buffer. With
+/// `FIXED_BUF` set, every segment must lie inside the registered buffer
+/// `buf_index` — a vectored zero-copy send that reuses one registration
+/// (no per-send page-pin/IOMMU map). Rides the SQE ioprio; not in the crate.
+const SEND_VECTORIZED: u16 = 1 << 5;
+/// Notification-CQE `res` bit set when a "zero-copy" send actually
+/// copied. Bit 31 — notif results are raw flags, never an errno.
+const NOTIF_ZC_COPIED: u32 = 1 << 31;
 
 /// Handle to an in-flight zero-copy vectored send.
 ///
@@ -715,9 +719,9 @@ impl Future for ZcNotif {
         let mut copied = false;
         // The notif is the terminal CQE: one Some (the notif itself,
         // or nothing at all if the errored send never pinned pages),
-        // then None.
+        // then None. Raw bit test — bit 31 is not an errno.
         while let Some(result) = ready!(self.op.poll_next(cx)) {
-            copied = result.zc_copied();
+            copied = result.result as u32 & NOTIF_ZC_COPIED != 0;
         }
         Poll::Ready(copied)
     }
@@ -737,16 +741,18 @@ impl Future for ZcNotif {
 /// stay allocated until the notification is reaped,
 /// [`crate::uring::Reactor::drain`] returns, or queue teardown completes.
 pub unsafe fn sendmsg_zc_raw(fd: &SharedFd, msg: *const libc::msghdr) -> io::Result<SendZcOp> {
-    // SAFETY: the caller sees to the memory, and the op's slab entry to the fd.
-    unsafe {
-        submit_on(
-            Some(fd),
-            &request::SendMsgZc {
-                fd: fd.as_raw_fd(),
-                msg,
-            },
-        )
-    }
+    let op = MultiOp::submit_classed(
+        Some(fd),
+        |key| {
+            opcode::SendMsgZc::new(types::Fd(fd.as_raw_fd()), msg)
+                .ioprio(SEND_ZC_REPORT_USAGE)
+                .build()
+                .user_data(key)
+        },
+        Resources::None,
+        SqeClass::Send,
+    )?;
+    Ok(SendZcOp { op })
 }
 
 /// Vectored zero-copy send (`SEND_ZC` + `VECTORIZED` + `FIXED_BUF`) whose
@@ -769,18 +775,19 @@ pub unsafe fn send_zc_vec_fixed_raw(
     nr_segs: u32,
     buf_index: u16,
 ) -> io::Result<SendZcOp> {
-    // SAFETY: the caller sees to the memory, and the op's slab entry to the fd.
-    unsafe {
-        submit_on(
-            Some(fd),
-            &request::SendZcVecFixed {
-                fd: fd.as_raw_fd(),
-                iov,
-                nr_segs,
-                buf_index,
-            },
-        )
-    }
+    let op = MultiOp::submit_classed(
+        Some(fd),
+        |key| {
+            opcode::SendZc::new(types::Fd(fd.as_raw_fd()), iov.cast(), nr_segs)
+                .buf_index(Some(buf_index))
+                .zc_flags(SEND_ZC_REPORT_USAGE | SEND_VECTORIZED)
+                .build()
+                .user_data(key)
+        },
+        Resources::None,
+        SqeClass::Send,
+    )?;
+    Ok(SendZcOp { op })
 }
 
 /// Positional read into caller-managed memory.
@@ -794,15 +801,23 @@ pub unsafe fn read_at_raw(
     len: u32,
     offset: u64,
 ) -> io::Result<RawOp> {
-    // SAFETY: the caller's contract is that of `submit`.
-    unsafe {
-        submit(&request::Read {
-            file,
-            ptr,
-            len,
-            offset,
-        })
-    }
+    let op = Op::submit_classed(
+        None,
+        |key| {
+            let e = match file {
+                BackendFd::Raw(raw) => opcode::Read::new(types::Fd(raw), ptr, len)
+                    .offset(offset)
+                    .build(),
+                BackendFd::Fixed(idx) => opcode::Read::new(types::Fixed(idx.into()), ptr, len)
+                    .offset(offset)
+                    .build(),
+            };
+            e.user_data(key)
+        },
+        Resources::None,
+        SqeClass::Read,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// Positional write from caller-managed memory.
@@ -817,15 +832,23 @@ pub unsafe fn write_at_raw(
     len: u32,
     offset: u64,
 ) -> io::Result<RawOp> {
-    // SAFETY: the caller's contract is that of `submit`.
-    unsafe {
-        submit(&request::Write {
-            file,
-            ptr,
-            len,
-            offset,
-        })
-    }
+    let op = Op::submit_classed(
+        None,
+        |key| {
+            let e = match file {
+                BackendFd::Raw(raw) => opcode::Write::new(types::Fd(raw), ptr, len)
+                    .offset(offset)
+                    .build(),
+                BackendFd::Fixed(idx) => opcode::Write::new(types::Fixed(idx.into()), ptr, len)
+                    .offset(offset)
+                    .build(),
+            };
+            e.user_data(key)
+        },
+        Resources::None,
+        SqeClass::Write,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// Positional vectored read into caller-managed iovecs. `rw_flags` is a
@@ -843,17 +866,25 @@ pub unsafe fn readv_at_raw(
     offset: u64,
     rw_flags: i32,
 ) -> io::Result<RawOp> {
-    // SAFETY: the caller's contract is that of `submit`.
-    unsafe {
-        submit(&request::Readv {
-            file,
-            iov,
-            n,
-            offset,
-            rw_flags,
-            fixed_buf: None,
-        })
-    }
+    let op = Op::submit_classed(
+        None,
+        |key| {
+            let e = match file {
+                BackendFd::Raw(raw) => opcode::Readv::new(types::Fd(raw), iov, n)
+                    .offset(offset)
+                    .rw_flags(rw_flags)
+                    .build(),
+                BackendFd::Fixed(idx) => opcode::Readv::new(types::Fixed(idx.into()), iov, n)
+                    .offset(offset)
+                    .rw_flags(rw_flags)
+                    .build(),
+            };
+            e.user_data(key)
+        },
+        Resources::None,
+        SqeClass::Read,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// Positional vectored write from caller-managed iovecs. `rw_flags` is a
@@ -869,17 +900,25 @@ pub unsafe fn writev_at_raw(
     offset: u64,
     rw_flags: i32,
 ) -> io::Result<RawOp> {
-    // SAFETY: the caller's contract is that of `submit`.
-    unsafe {
-        submit(&request::Writev {
-            file,
-            iov,
-            n,
-            offset,
-            rw_flags,
-            fixed_buf: None,
-        })
-    }
+    let op = Op::submit_classed(
+        None,
+        |key| {
+            let e = match file {
+                BackendFd::Raw(raw) => opcode::Writev::new(types::Fd(raw), iov, n)
+                    .offset(offset)
+                    .rw_flags(rw_flags)
+                    .build(),
+                BackendFd::Fixed(idx) => opcode::Writev::new(types::Fixed(idx.into()), iov, n)
+                    .offset(offset)
+                    .rw_flags(rw_flags)
+                    .build(),
+            };
+            e.user_data(key)
+        },
+        Resources::None,
+        SqeClass::Write,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// Vectored read (`READV_FIXED`) whose iovecs point into the registered
@@ -898,17 +937,27 @@ pub unsafe fn readv_fixed_at_raw(
     buf_index: u16,
     rw_flags: i32,
 ) -> io::Result<RawOp> {
-    // SAFETY: the caller's contract is that of `submit`.
-    unsafe {
-        submit(&request::Readv {
-            file,
-            iov,
-            n,
-            offset,
-            rw_flags,
-            fixed_buf: Some(buf_index),
-        })
-    }
+    let op = Op::submit_classed(
+        None,
+        |key| {
+            let e = match file {
+                BackendFd::Raw(raw) => opcode::ReadvFixed::new(types::Fd(raw), iov, n, buf_index)
+                    .offset(offset)
+                    .rw_flags(rw_flags)
+                    .build(),
+                BackendFd::Fixed(idx) => {
+                    opcode::ReadvFixed::new(types::Fixed(idx.into()), iov, n, buf_index)
+                        .offset(offset)
+                        .rw_flags(rw_flags)
+                        .build()
+                }
+            };
+            e.user_data(key)
+        },
+        Resources::None,
+        SqeClass::Read,
+    )?;
+    Ok(RawOp { op })
 }
 
 /// Vectored write (`WRITEV_FIXED`) from the registered buffer `buf_index`.
@@ -924,15 +973,25 @@ pub unsafe fn writev_fixed_at_raw(
     buf_index: u16,
     rw_flags: i32,
 ) -> io::Result<RawOp> {
-    // SAFETY: the caller's contract is that of `submit`.
-    unsafe {
-        submit(&request::Writev {
-            file,
-            iov,
-            n,
-            offset,
-            rw_flags,
-            fixed_buf: Some(buf_index),
-        })
-    }
+    let op = Op::submit_classed(
+        None,
+        |key| {
+            let e = match file {
+                BackendFd::Raw(raw) => opcode::WritevFixed::new(types::Fd(raw), iov, n, buf_index)
+                    .offset(offset)
+                    .rw_flags(rw_flags)
+                    .build(),
+                BackendFd::Fixed(idx) => {
+                    opcode::WritevFixed::new(types::Fixed(idx.into()), iov, n, buf_index)
+                        .offset(offset)
+                        .rw_flags(rw_flags)
+                        .build()
+                }
+            };
+            e.user_data(key)
+        },
+        Resources::None,
+        SqeClass::Write,
+    )?;
+    Ok(RawOp { op })
 }

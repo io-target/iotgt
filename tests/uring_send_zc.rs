@@ -41,7 +41,6 @@ fn gather_msg(a: &[u8], b: &[u8]) -> ([libc::iovec; 2], libc::msghdr) {
 }
 
 #[test]
-#[cfg_attr(iotgt_compio, ignore = "no zero-copy send")]
 fn zc_send_two_cqes_and_reassembly() {
     let (client, server) = tcp_pair();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
@@ -85,7 +84,6 @@ fn zc_send_two_cqes_and_reassembly() {
 /// FIXED_BUF. Confirms the kernel accepts the vectored fixed-buffer import
 /// and reassembles the PDU correctly. Skips on a kernel without the feature.
 #[test]
-#[cfg_attr(iotgt_compio, ignore = "no zero-copy send")]
 fn zc_vectored_fixed_buf_send() {
     let (client, server) = tcp_pair();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
@@ -186,7 +184,6 @@ fn set_sndbuf(stream: &SharedFd, bytes: i32) {
 /// accounting path. A tiny SO_SNDBUF against a slowly-drained peer
 /// forces the shorts; every notif must resolve and no entry may leak.
 #[test]
-#[cfg_attr(iotgt_compio, ignore = "no zero-copy send")]
 fn zc_short_send_multiple_notifs() {
     let (client, server) = tcp_pair();
     set_sndbuf(&client, 4096);
@@ -254,7 +251,6 @@ fn zc_short_send_multiple_notifs() {
 }
 
 #[test]
-#[cfg_attr(iotgt_compio, ignore = "no zero-copy send")]
 fn dropped_zc_notif_reclaims_via_orphan() {
     let (client, server) = tcp_pair();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
@@ -288,7 +284,6 @@ fn dropped_zc_notif_reclaims_via_orphan() {
 }
 
 #[test]
-#[cfg_attr(iotgt_compio, ignore = "no zero-copy send")]
 fn dropped_zc_op_before_result_reclaims() {
     let (client, _server) = tcp_pair();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();

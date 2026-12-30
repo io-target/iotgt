@@ -150,30 +150,6 @@ pub mod uring;
 /// use iotgt::uring::bufring::RecvChunk;
 /// ```
 ///
-/// ```compile_fail,E0603
-/// use iotgt::uring::request::RecvMulti;
-/// ```
-///
-/// Only this crate can add a request: the trait behind `Request`, which says
-/// how the driver does one, has no public path.
-///
-/// ```compile_fail,E0277
-/// struct Mine;
-/// impl iotgt::uring::request::Request for Mine {
-///     type Op = iotgt::uring::ops::RawOp;
-/// }
-/// ```
-///
-/// ```compile_fail,E0603
-/// use iotgt::uring::Lower;
-/// ```
-///
-/// `submit` is `unsafe`: it keeps neither the memory nor the fd of a request.
-///
-/// ```compile_fail,E0133
-/// let _ = iotgt::uring::ops::submit(&iotgt::uring::request::Accept { fd: 0 });
-/// ```
-///
 /// Releasing a recv-ring borrow is `unsafe`, on the ring and through the
 /// engine's `RingProvider` seam: an extra release hands the buffer back to
 /// the kernel while a write still reads it.

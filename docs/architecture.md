@@ -403,9 +403,7 @@ Each queue thread runs a `QueueRuntime`:
 | Topic | As built |
 |-------|----------|
 | Ring flags | `SINGLE_ISSUER`, `DEFER_TASKRUN`, `CQSIZE`. Default SQ 256, CQ 1024 |
-| Requests | a constructor in `ops.rs` says what it wants as a request: a plain `Copy` struct, at most 40 bytes, one per kind of operation (19, in `request.rs`). It owns no memory: its pointers follow the constructor's contract. The submit path is generic over the trait `ToSqe`, whose `impl` for the struct gives the SQE. They are in `sqe.rs`, the only file that names an io_uring opcode for an operation. `ops::submit` takes any request and returns the future that belongs to its type (`Request::Op`). It is `unsafe` and keeps nothing alive, neither memory nor fd; most functions of `ops` are one line over it, or over a private form that also keeps a `SharedFd`. The structs are public, but for `RecvMulti`. `ToSqe` has no public path, so no other crate can add a request. Why: [`docs/spec/generic-operation.md`](spec/generic-operation.md) |
-| Operation lifecycle | submitting a request claims a slab entry (`user_data` = its key) and queues the SQE (a syscall only if the queue is full). A poll stores the waker. On the CQE: store a `Completion` and wake |
-| Completions | a `Completion` is the CQE's result and flags as they came (8 bytes), with private fields. Op futures and the reactor ask its methods: `io()`, `more()`, `ring_buffer()`, `zc_copied()`, `accepted_fd()`. Nothing is decoded before that. `cqe.rs` is the only file that knows io_uring's completion flags. The type is public, but only `uring` makes one |
+| Operation lifecycle | building the op claims a slab entry (`user_data` = its key) and queues the SQE (a syscall only if the queue is full). A poll stores the waker. On the CQE: store `(res, flags)` and wake |
 | Parking | no `io_uring_enter` while tasks run. When idle: reap, run transport park-probes (RDMA CQ drain), then `submit_and_wait(1)` with a 1 s safety timeout. So: one syscall per idle → busy change, none under full load |
 | Poll mode | a transport can make the park hook spin instead of sleep (`iotgt-nvme`'s RDMA `--poll`) |
 | Fixed tables | 1024 buffer slots and 64 file slots per ring, reserved at ring setup. A connection's data pool must register, or it is refused (§5, Install); a queue thread whose ring gets no buffer table does not start, and `harness::spawn` fails on a kernel without the ops; a backend file that cannot stays on its plain fd. A failure is a `RegisterError`: `NoReactor`, `Unsupported` (kernel before 6.15), `TableFull`, or `Refused(errno)`. `Refused(ENOMEM)` on a buffer is nearly always `RLIMIT_MEMLOCK`; `Refused(EMFILE)` on every file means `RLIMIT_NOFILE` is below 64. Test: `tests/uring_register_error.rs` |
@@ -435,35 +433,6 @@ Alternatives that were rejected:
 |--------|---------|
 | tokio-uring | no multishot recv, no provided-buffer rings, no `SEND_ZC` notification control; owned buffers fight preallocated slots; maintenance mode |
 | A custom executor | Tokio's scheduler is cheap and proven. Only the wait primitive needed replacing |
-
-**Drivers.** All of the above is the io_uring driver, the one that is
-built by default. `--cfg iotgt_compio` builds another one in its place, on
-[compio](https://github.com/compio-rs/compio)'s epoll driver and thread
-pool. It shows that nothing above `uring` depends on io_uring; it is not
-meant to be fast.
-
-| | io_uring | compio |
-|---|---|---|
-| Code | `reactor.rs`, `sqe.rs`, `cqe.rs`, `probe.rs` | the same four parts in `compio/`; `lower.rs` has its trait, `ToCompio` |
-| Shared | `common.rs` (counters, limits, slot tables, park-probes), the slab entries and op futures of `op.rs`, `ops.rs`, the mailbox | |
-| Waits in | `io_uring_enter` | `Proactor::poll`, from the same park hook |
-| Socket ops | the kernel's | one non-blocking call, tried at once and then each time epoll says that the fd is ready |
-| File ops | the kernel's | blocking calls on compio's thread pool, each on a duplicate of the fd that its entry holds: the call may start after the caller has closed the file |
-| Timers | `IORING_OP_TIMEOUT` | the reactor keeps the times, and polls no longer than until the next one. So a sleep needs no fd, and `drain` and teardown wait also when the process has none left |
-| Last completion of an op | its final CQE | compio drops the op, and so no longer uses it |
-| Cancelling | `ASYNC_CANCEL` | an op that waits for an fd ends at once; a call on the pool runs to its end |
-| Fixed tables | see above | a buffer slot is handed out, but pins nothing; no file slots |
-| Not supported | | multishot recv, zero-copy send, a poll for anything but `POLLIN` or `POLLOUT` alone. Submitting one returns `Unsupported`, and `probe()` says so for the first two |
-| Rust | 1.88 | newer: `compio-buf` 0.8.4 builds on 1.98, not on 1.91 |
-
-So the invariant "no steady-state allocation, no locks, no atomic
-read-modify-write on the IO path" holds only for the io_uring driver:
-compio allocates each op, and its thread pool uses locks. The model below
-describes only the io_uring driver, too. Limits of the pool: it has at
-most 256 threads per queue thread, and if all are busy the next file op
-holds up the queue thread; and its threads inherit the queue thread's CPU
-affinity. If the system refuses it a new thread, the file op ends with
-`EAGAIN`. The module doc of `src/uring/compio/` lists the other differences.
 
 ### 4.1 The entry-ownership model
 

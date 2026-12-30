@@ -1,32 +1,201 @@
-//! The per-thread reactor of the io_uring driver: ring ownership, op slab,
-//! park/reap loop. What it shares with any other driver is in `common.rs`.
+//! The per-thread reactor: ring ownership, op slab, park/reap loop.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::rc::Rc;
 
 use io_uring::{IoUring, Probe, opcode, squeue, types};
+
+/// Fixed-buffer table slots, per queue thread. A connection needs one for
+/// its data-buffer pool, or it is refused, and two more for a provided-buffer
+/// recv ring. Sized so that the harness's connection limit (256) is reached
+/// first even with every connection on one thread. An empty slot costs one
+/// kernel pointer.
+const MAX_REG_BUFS: u16 = 1024;
+/// Fixed-file table slots: the cap on open backend files registered on one
+/// queue thread at once. A handful in practice (one per backing store); sized
+/// well above that. Past it, further files fall back to plain (non-registered)
+/// IO. Registered sparsely on the same ring as the buffer table (separate
+/// tables).
+const MAX_REG_FILES: u16 = 64;
 use slab::Slab;
 
-use crate::uring::common::{
-    MAX_REG_BUFS, MAX_REG_FILES, PARK_SAFETY_SECS, ParkProbe, RingConfig, SlotTable, SpinWhile,
-    SqeClass, StatCells,
-};
-use crate::uring::cqe::Completion;
+use crate::uring::cqe::CqeResult;
 use crate::uring::file::{BackendFile, FileId, closed_files};
-use crate::uring::op::{OpEntry, Resources};
+use crate::uring::op::{IGNORE_USER_DATA, OpEntry, Resources};
 use crate::uring::ops::SharedFd;
 use crate::uring::register_error::RegisterError;
-use crate::uring::sqe::ToSqe;
+
+thread_local! {
+    static CURRENT: RefCell<Option<Rc<Reactor>>> = const { RefCell::new(None) };
+}
+
+/// Backstop wait inside the park loop: bounds the damage of any missed
+/// wakeup to 1 s without ever being the *intended* wake mechanism (CQEs
+/// wake it long before this). Kept coarse so an idle thread re-parks at
+/// 1 Hz rather than 10 Hz.
+const PARK_SAFETY_SECS: u64 = 1;
 
 /// `IORING_ENTER_GETEVENTS` for the raw spin-mode enter (the io-uring crate
 /// only sets it when `want > 0`, but DEFER_TASKRUN needs it to post CQEs).
 const ENTER_GETEVENTS: u32 = 1;
 
-/// `user_data` sentinel for SQEs whose CQE carries no op state
-/// (e.g. ASYNC_CANCEL issued on orphaning).
-const IGNORE_USER_DATA: u64 = u64::MAX;
+/// Classifies a submitted SQE for the per-type counters. Most ops are
+/// `Other`; network send/recv and backend storage read/write are split
+/// out so the stats expose the op mix.
+#[derive(Clone, Copy)]
+pub(in crate::uring) enum SqeClass {
+    Other,
+    Send,
+    Recv,
+    Read,
+    Write,
+}
+
+/// Lifetime ring counters for one queue thread. A snapshot of the
+/// owning thread's `Cell` counters; obtainable only on that thread
+/// (via [`Reactor::stats`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReactorStats {
+    /// Park-hook waits (`submit_and_wait` from `on_thread_park`) — the
+    /// thread's idle `io_uring_enter` count, and the syscall-batching
+    /// denominator (`sqes / parks` ≈ ops per syscall).
+    pub parks: u64,
+    /// SQEs pushed to the submission ring (all op types).
+    pub sqes: u64,
+    /// Network send SQEs (Send/SendMsg/SendMsgZc) — a subset of `sqes`.
+    pub send_sqes: u64,
+    /// Network recv SQEs (Recv) — a subset of `sqes`.
+    pub recv_sqes: u64,
+    /// Backend storage read SQEs (file/bdev positional Read) — a subset
+    /// of `sqes`. Zero for the memory/null backends (served in-CPU, no
+    /// ring op).
+    pub read_sqes: u64,
+    /// Backend storage write SQEs (file/bdev positional Write) — a subset
+    /// of `sqes`. Zero for the memory/null backends.
+    pub write_sqes: u64,
+    /// CQEs reaped from the completion ring.
+    pub cqes: u64,
+    /// Histogram of backend storage read+write SQEs carried by each ring
+    /// submission (`io_uring_enter`), log2 buckets for 1 / 2 / 3-4 / 5-8 /
+    /// 9-16 / 17+. Submissions carrying no backend IO (pure waits, network
+    /// or poll traffic) are not recorded.
+    pub rw_submit_hist: [u64; 6],
+}
+
+/// The live counters behind [`ReactorStats`]: plain `Cell`s, written
+/// only by the owning thread — no atomics on the IO path.
+#[derive(Default)]
+struct StatCells {
+    parks: Cell<u64>,
+    sqes: Cell<u64>,
+    send_sqes: Cell<u64>,
+    recv_sqes: Cell<u64>,
+    read_sqes: Cell<u64>,
+    write_sqes: Cell<u64>,
+    cqes: Cell<u64>,
+    /// Backend read+write SQEs per submission, log2-bucketed (see
+    /// [`ReactorStats::rw_submit_hist`]).
+    rw_submit_hist: [Cell<u64>; 6],
+    /// `read_sqes + write_sqes` at the previous submission — the delta at
+    /// each submit is that submission's backend-IO batch.
+    last_rw: Cell<u64>,
+}
+
+impl StatCells {
+    #[inline]
+    /// Record the backend read/write SQEs this ring submission carries
+    /// (the delta of the typed counters since the previous submission).
+    fn note_submit(&self) {
+        let rw = self.read_sqes.get() + self.write_sqes.get();
+        let batch = rw - self.last_rw.get();
+        self.last_rw.set(rw);
+        let idx = match batch {
+            0 => return,
+            1 => 0,
+            2 => 1,
+            3..=4 => 2,
+            5..=8 => 3,
+            9..=16 => 4,
+            _ => 5,
+        };
+        Self::bump(&self.rw_submit_hist[idx as usize]);
+    }
+
+    fn bump(cell: &Cell<u64>) {
+        cell.set(cell.get() + 1);
+    }
+}
+
+/// Ring geometry for one queue thread.
+#[derive(Debug, Clone, Copy)]
+pub struct RingConfig {
+    /// SQ ring entries (power of two).
+    pub sq_entries: u32,
+    /// CQ ring entries; sized larger than the SQ for multishot headroom.
+    pub cq_entries: u32,
+}
+
+impl Default for RingConfig {
+    fn default() -> Self {
+        RingConfig {
+            sq_entries: 256,
+            cq_entries: 1024,
+        }
+    }
+}
+
+/// A transport park-probe: drains a foreign completion source before the
+/// thread sleeps (see [`Reactor::add_park_probe`]).
+type ParkProbe = Box<dyn Fn() -> bool>;
+
+/// Spin predicate for a park-probe: evaluated on every park pass; `true`
+/// keeps the thread busy-spinning (poll mode with IO in flight), `false`
+/// lets it sleep (the probe must have armed a wake source by then).
+type SpinWhile = Box<dyn Fn() -> bool>;
+
+/// The slots of one of the ring's sparse fixed tables.
+struct SlotTable {
+    /// Whether the ring has the table, else why not.
+    table: Result<(), RegisterError>,
+    /// Free indices; empty without a table.
+    free: RefCell<Vec<u16>>,
+}
+
+impl SlotTable {
+    /// `setup` is the kernel's answer to reserving a table of `slots`.
+    fn new(setup: io::Result<()>, slots: u16) -> SlotTable {
+        let table = setup.map_err(|e| RegisterError::no_table(&e));
+        let slots = if table.is_ok() { slots } else { 0 };
+        SlotTable {
+            table,
+            // Popped from the back, so indices hand out 0, 1, 2, …
+            free: RefCell::new((0..slots).rev().collect()),
+        }
+    }
+
+    /// Take a free slot and fill it with `register`; if the kernel refuses,
+    /// the slot stays free.
+    fn claim(&self, register: impl FnOnce(u16) -> io::Result<()>) -> Result<u16, RegisterError> {
+        self.table?;
+        let idx = self
+            .free
+            .borrow_mut()
+            .pop()
+            .ok_or(RegisterError::TableFull)?;
+        if let Err(e) = register(idx) {
+            self.release(idx);
+            return Err(RegisterError::refused(&e));
+        }
+        Ok(idx)
+    }
+
+    /// Return a cleared slot to the free list.
+    fn release(&self, idx: u16) {
+        self.free.borrow_mut().push(idx);
+    }
+}
 
 /// Thread-local io_uring reactor.
 ///
@@ -38,22 +207,22 @@ pub struct Reactor {
     // finish or cancel every in-flight op, see `Drop`) before the slab
     // frees the buffers those ops reference.
     ring: RefCell<IoUring>,
-    pub(in crate::uring) slab: RefCell<Slab<OpEntry>>,
-    pub(in crate::uring) stats: StatCells,
+    slab: RefCell<Slab<OpEntry>>,
+    stats: StatCells,
     /// Transport park-probes (`add_park_probe`), run by [`Self::park`] before
     /// each sleep. A probe drains its own completion source (e.g. an RDMA CQ)
     /// and wakes tasks; returning `true` means it produced work and the park
     /// must not sleep. Returning `false` promises the probe armed its own
     /// wakeup (an event on an fd with a registered ring op) first.
-    pub(in crate::uring) park_probes: RefCell<Vec<(u64, ParkProbe, Option<SpinWhile>)>>,
-    pub(in crate::uring) next_probe_id: Cell<u64>,
+    park_probes: RefCell<Vec<(u64, ParkProbe, Option<SpinWhile>)>>,
+    next_probe_id: Cell<u64>,
     /// The fixed-buffer table. Missing also if the kernel lacks
     /// `READV_FIXED`/`WRITEV_FIXED`, so a claimed slot *implies* the fixed
     /// ops are usable.
-    pub(in crate::uring) bufs: SlotTable,
+    bufs: SlotTable,
     /// The fixed-file table; without a slot in it, disk ops stay on the
     /// plain (non-registered) fd.
-    pub(in crate::uring) files: SlotTable,
+    files: SlotTable,
     /// Per-file memo of fixed-file registration results: each open backend
     /// file is registered at most once per reactor, and a cached error
     /// suppresses retries (`TableFull` only until a slot is released). A
@@ -65,12 +234,24 @@ pub struct Reactor {
     closed_files_seen: Cell<u64>,
 }
 
+impl std::fmt::Debug for Reactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reactor")
+            .field("stats", &self.stats())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Reactor {
     /// Build the ring and install this reactor as the thread's current one.
     ///
     /// Fails if the thread already has a live reactor.
     pub(in crate::uring) fn init(config: RingConfig) -> io::Result<Rc<Reactor>> {
-        Reactor::install(|| {
+        CURRENT.with(|current| {
+            let mut current = current.borrow_mut();
+            if current.is_some() {
+                return Err(io::Error::other("thread already has a iotgt-uring reactor"));
+            }
             let ring = IoUring::builder()
                 .setup_single_issuer()
                 .setup_defer_taskrun()
@@ -98,7 +279,7 @@ impl Reactor {
             let file_setup = ring
                 .submitter()
                 .register_files_sparse(u32::from(MAX_REG_FILES));
-            Ok(Reactor {
+            let reactor = Rc::new(Reactor {
                 ring: RefCell::new(ring),
                 slab: RefCell::new(Slab::with_capacity(config.cq_entries as usize)),
                 stats: StatCells::default(),
@@ -108,18 +289,148 @@ impl Reactor {
                 files: SlotTable::new(file_setup, MAX_REG_FILES),
                 file_index_cache: RefCell::new(Vec::new()),
                 closed_files_seen: Cell::new(closed_files()),
-            })
+            });
+            *current = Some(Rc::clone(&reactor));
+            Ok(reactor)
         })
     }
 
-    /// Reserve a slab entry, build `request`'s SQE with its key as `user_data`,
+    pub(in crate::uring) fn clear_current() {
+        CURRENT.with(|current| current.borrow_mut().take());
+    }
+
+    /// The current thread's reactor, if a [`crate::uring::QueueRuntime`] is live.
+    pub(in crate::uring) fn current() -> io::Result<Rc<Reactor>> {
+        CURRENT
+            .with(|current| current.borrow().clone())
+            .ok_or_else(|| io::Error::other("no iotgt-uring reactor on this thread"))
+    }
+
+    /// Whether the current thread has a live reactor. Safe to call while the
+    /// thread's locals are being destroyed.
+    pub(in crate::uring) fn on_this_thread() -> bool {
+        CURRENT
+            .try_with(|current| current.try_borrow().is_ok_and(|c| c.is_some()))
+            .unwrap_or(false)
+    }
+
+    /// `on_thread_park` hook: park the thread inside `io_uring_enter`.
+    pub(in crate::uring) fn park_current() {
+        let reactor = CURRENT.with(|current| current.borrow().clone());
+        if let Some(reactor) = reactor {
+            reactor.park();
+        }
+    }
+
+    pub(in crate::uring) fn slab_mut(&self) -> RefMut<'_, Slab<OpEntry>> {
+        self.slab.borrow_mut()
+    }
+
+    fn slab_ref(&self) -> Ref<'_, Slab<OpEntry>> {
+        self.slab.borrow()
+    }
+
+    /// Register a transport park-probe (see the field doc on `park_probes`);
+    /// returns an id for [`Self::remove_park_probe`]. The probe MUST be
+    /// removed before the resources it polls are torn down.
+    /// `spin`: an optional predicate evaluated on every park pass — while it
+    /// returns `true`, `Self::park` busy-spins (reap + probes in a loop)
+    /// instead of sleeping: the poll-mode trade of one core for latency,
+    /// scoped to when the transport actually has work in flight. When it
+    /// returns `false` the probe must have armed a wake source before
+    /// letting the pass reach the sleep. The park hook is the *real* parker
+    /// here: it must not return without a woken waker, because returning
+    /// puts the thread on tokio's condvar, which ring CQEs cannot wake.
+    pub fn add_park_probe(&self, probe: ParkProbe, spin: Option<SpinWhile>) -> u64 {
+        let id = self.next_probe_id.get();
+        self.next_probe_id.set(id + 1);
+        self.park_probes.borrow_mut().push((id, probe, spin));
+        id
+    }
+
+    /// Remove a probe registered by [`Self::add_park_probe`].
+    pub fn remove_park_probe(&self, id: u64) {
+        self.park_probes
+            .borrow_mut()
+            .retain(|(pid, _, _)| *pid != id);
+    }
+
+    /// Run every park-probe; `true` if any produced work (woke a waker).
+    /// All probes run even after one reports work, so every connection's
+    /// completion source is drained per park cycle.
+    fn run_park_probes(&self) -> bool {
+        let probes = self.park_probes.borrow();
+        let mut work = false;
+        for (_, probe, _) in probes.iter() {
+            work |= probe();
+        }
+        work
+    }
+
+    /// Whether any registered probe's spin predicate demands spin right now.
+    fn spin_requested(&self) -> bool {
+        self.park_probes
+            .borrow()
+            .iter()
+            .any(|(_, _, spin)| spin.as_ref().is_some_and(|f| f()))
+    }
+
+    /// In-flight op count in the slab (kernel-visible ops).
+    pub fn pending_ops(&self) -> usize {
+        self.slab_ref().len()
+    }
+
+    /// Snapshot the lifetime ring counters (owning thread only).
+    pub fn stats(&self) -> ReactorStats {
+        ReactorStats {
+            parks: self.stats.parks.get(),
+            sqes: self.stats.sqes.get(),
+            send_sqes: self.stats.send_sqes.get(),
+            recv_sqes: self.stats.recv_sqes.get(),
+            read_sqes: self.stats.read_sqes.get(),
+            write_sqes: self.stats.write_sqes.get(),
+            cqes: self.stats.cqes.get(),
+            rw_submit_hist: std::array::from_fn(|i| self.stats.rw_submit_hist[i].get()),
+        }
+    }
+
+    /// Zero the ring counters (owning thread only) — the stats-clear
+    /// path; in-flight ops keep counting from zero.
+    pub fn reset_stats(&self) {
+        self.stats.parks.set(0);
+        self.stats.sqes.set(0);
+        self.stats.send_sqes.set(0);
+        self.stats.recv_sqes.set(0);
+        self.stats.read_sqes.set(0);
+        self.stats.write_sqes.set(0);
+        self.stats.cqes.set(0);
+        for cell in &self.stats.rw_submit_hist {
+            cell.set(0);
+        }
+        self.stats.last_rw.set(0);
+    }
+
+    /// Count a successfully pushed SQE: the total plus, for network
+    /// send/recv and backend read/write, the per-type counter.
+    #[inline]
+    fn count_sqe(&self, class: SqeClass) {
+        StatCells::bump(&self.stats.sqes);
+        match class {
+            SqeClass::Send => StatCells::bump(&self.stats.send_sqes),
+            SqeClass::Recv => StatCells::bump(&self.stats.recv_sqes),
+            SqeClass::Read => StatCells::bump(&self.stats.read_sqes),
+            SqeClass::Write => StatCells::bump(&self.stats.write_sqes),
+            SqeClass::Other => {}
+        }
+    }
+
+    /// Reserve a slab entry, build the SQE with its key as `user_data`,
     /// and push it to the SQ ring (flushing with a submit syscall only if
     /// the ring is full). The entry keeps `resources` and `fd` until the
-    /// terminal CQE. Always inlined: see `Op::submit_classed`.
-    #[inline(always)]
+    /// terminal CQE.
     pub(in crate::uring) fn submit_op(
         &self,
-        request: &impl ToSqe,
+        build: impl FnOnce(u64) -> squeue::Entry,
         resources: Resources,
         fd: Option<SharedFd>,
         class: SqeClass,
@@ -131,7 +442,7 @@ impl Reactor {
             entry.insert(OpEntry::new(resources, fd));
             key
         };
-        let sqe = request.sqe().user_data(key as u64);
+        let sqe = build(key as u64);
         if let Err(err) = self.push_sqe(&sqe, class) {
             self.slab.borrow_mut().remove(key);
             return Err(err);
@@ -324,7 +635,10 @@ impl Reactor {
                 debug_assert!(false, "CQE for unknown op {key}");
                 continue;
             };
-            let result = Completion::new(cqe.result(), cqe.flags());
+            let result = CqeResult {
+                result: cqe.result(),
+                flags: cqe.flags(),
+            };
             if !result.more() {
                 entry.terminated = true;
             }
@@ -382,13 +696,27 @@ impl Reactor {
         })
     }
 
+    /// Why this ring has no fixed-buffer table, if it has none. It never gets
+    /// one later, so every [`register_buffer`](Self::register_buffer) then
+    /// fails with this error. `Ok` does not mean the next one succeeds.
+    pub fn fixed_buffer_table(&self) -> Result<(), RegisterError> {
+        self.bufs.table
+    }
+
+    /// Number of unclaimed slots in the fixed-buffer table.
+    pub fn fixed_buffers_free(&self) -> usize {
+        self.bufs.free.borrow().len()
+    }
+
     /// Release a fixed-buffer slot taken by [`register_buffer`](Self::register_buffer),
     /// clearing the kernel's pin and returning the index to the free list.
     /// Pass each index exactly once. An index that is out of range or
     /// already free is ignored (and trips a debug assertion), so a stray
     /// call cannot corrupt the free list.
     pub fn unregister_buffer(&self, idx: u16) {
-        let stray = !self.bufs.holds(idx, MAX_REG_BUFS);
+        let stray = self.bufs.table.is_err()
+            || idx >= MAX_REG_BUFS
+            || self.bufs.free.borrow().contains(&idx);
         debug_assert!(!stray, "unregister_buffer({idx}): not a registered index");
         if stray {
             return;
@@ -422,7 +750,7 @@ impl Reactor {
 
     /// Fixed-file index for `file`, lazily registering it on first use and
     /// memoizing the result (including failure, so we never retry per-IO).
-    /// `Ok(idx)` means disk ops may address `file` via `BackendFd::Fixed`; an
+    /// `Ok(idx)` means disk ops may address `file` via `types::Fixed`; an
     /// error means fall back to the raw fd.
     ///
     /// The index is valid while `file` lives. After it is dropped, the
@@ -462,8 +790,7 @@ impl Reactor {
         // kernels a worker does the lookup (fsync, fallocate). It would run
         // on the slot's next file, so wait for it to complete. Socket ops
         // hold an `fd` and timers a timespec; a busy thread abandons timers
-        // all the time, and they must not hold up the release. (One that came
-        // through `ops::submit` holds nothing, and does until it completes.)
+        // all the time, and they must not hold up the release.
         let abandoned_disk_op = |op: &OpEntry| {
             op.orphaned && op.fd.is_none() && matches!(op.resources, Resources::None)
         };
@@ -497,6 +824,12 @@ impl Reactor {
             .submitter()
             .register_files_update(u32::from(idx), &[-1]);
         self.files.release(idx);
+    }
+
+    /// Why this ring has no fixed-file table, if it has none. Every
+    /// [`fixed_file_index`](Self::fixed_file_index) then fails with this error.
+    pub fn fixed_file_table(&self) -> Result<(), RegisterError> {
+        self.files.table
     }
 
     /// Register a provided-buffer ring (`bgid`) for incremental multishot
@@ -533,6 +866,24 @@ impl Reactor {
     /// [`register_buf_ring`](Self::register_buf_ring).
     pub(in crate::uring) fn unregister_buf_ring(&self, bgid: u16) -> io::Result<()> {
         self.ring.borrow().submitter().unregister_buf_ring(bgid)
+    }
+
+    /// Wait until every in-flight op has reached its terminal CQE.
+    ///
+    /// Use before tearing down memory referenced by raw ops (queue
+    /// teardown). Sleeps are themselves ops, so the check excludes the op
+    /// issued by the current iteration by sampling before sleeping.
+    pub async fn drain(&self) {
+        loop {
+            if self.pending_ops() == 0 {
+                return;
+            }
+            if let Ok(sleep) = crate::uring::ops::sleep(std::time::Duration::from_micros(500)) {
+                let _ = sleep.await;
+            } else {
+                return;
+            }
+        }
     }
 }
 

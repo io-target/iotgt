@@ -11,7 +11,6 @@ fn kernel_supports_phase1_features() {
 }
 
 #[test]
-#[cfg_attr(iotgt_compio, ignore = "no zero-copy send")]
 fn sendmsg_zc_supported_on_project_floor() {
     let features = iotgt::uring::probe().unwrap();
     // SENDMSG_ZC is kernel 6.1+; the project floor is 6.15.
