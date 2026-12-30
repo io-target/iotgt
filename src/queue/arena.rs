@@ -32,7 +32,7 @@ impl ArenaRegistration {
         // unregistered before the `Rc` can free the arena; on `leak` the
         // `Rc` is forgotten, so a leaked registration's arena is never
         // freed.
-        let fixed = unsafe { iotgt_io::register_fixed_buffer(ptr.cast_mut(), len) }?;
+        let fixed = unsafe { iotgt_io::register_fixed_buffer(ptr, len) }?;
         pool.set_buf_index(fixed.index());
         Ok(ArenaRegistration {
             fixed,

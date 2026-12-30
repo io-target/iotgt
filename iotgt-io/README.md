@@ -9,6 +9,8 @@ can be used without it:
   `io_uring_enter`, so submitting and waiting is one syscall.
 - **`ops`** — operations as futures: sockets, files, block devices,
   zero-copy send, sleep, poll.
+- **`request`** — the same operations as plain structs, all but multishot
+  receive, for `ops::submit`.
 - **`bufring`**, **`sendbatch`** — a provided-buffer ring for multishot
   receive, and gathering sends.
 - **`mailbox`** — the one way into a queue thread from another thread.
@@ -44,23 +46,8 @@ pool. It needs no particular kernel, but a newer Rust (1.98 works, 1.91 does
 not). It cannot do zero-copy send or multishot receive, and it is not meant
 to be fast.
 
-## Features
-
-Both are off by default.
-
-| Feature | Gives |
-|---|---|
-| `unstable` | the operations as plain structs (`request`, `ops::submit`), and multishot receive into a `BufRing` (`ops::recv_multi`, `RecvChunk`, and the methods of `BufRing` that count and return what was received) |
-| `test-helpers` | internal counters and constructors for integration tests; never in production |
-
-## Stability
-
-From 0.1.0 on, releases follow Cargo's rules for semantic versions. Not
-covered are the features `unstable` and `test-helpers` and the compio driver:
-they may change in any release. `iotgt` turns `unstable` on, so a crate that
-depends on `iotgt` sees those items too; that is no promise. `libc` 0.2 and
-Tokio 1 are public dependencies. A release that needs a newer Rust or Linux is
-a minor one.
+The feature `test-helpers` exposes internal counters to integration tests.
+Never turn it on in production.
 
 ## Rules it keeps
 

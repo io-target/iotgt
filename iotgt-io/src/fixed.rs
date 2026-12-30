@@ -39,7 +39,7 @@ impl FixedBuffer {
     /// As [`register_fixed_buffer`].
     pub(crate) unsafe fn register(
         reactor: &Rc<Reactor>,
-        ptr: *mut u8,
+        ptr: *const u8,
         len: usize,
     ) -> Result<FixedBuffer, RegisterError> {
         // SAFETY: the caller's contract is `register_buffer`'s: the range
@@ -51,8 +51,7 @@ impl FixedBuffer {
         })
     }
 
-    /// The fixed-buffer table index, for `READV_FIXED`/`WRITEV_FIXED`. A plain
-    /// `u16`, as the kernel takes it, and it stays one.
+    /// The fixed-buffer table index, for `READV_FIXED`/`WRITEV_FIXED`.
     pub fn index(&self) -> u16 {
         self.idx
     }
@@ -77,26 +76,17 @@ impl Drop for FixedBuffer {
 }
 
 /// Pin `ptr..ptr+len` as one fixed buffer on the current thread's reactor.
-/// `Ok` means `READV_FIXED`/`WRITEV_FIXED` are usable against it.
-///
-/// # Errors
-///
-/// [`RegisterError::NoReactor`] without a reactor on this thread,
-/// [`RegisterError::TableFull`] with every slot claimed,
-/// [`RegisterError::Refused`] with the kernel's errno if it refuses this
-/// buffer (`ENOMEM` past `RLIMIT_MEMLOCK`) or refused the table at ring
-/// setup, [`RegisterError::Unsupported`] if it lacks the ops.
+/// `Ok` means `READV_FIXED`/`WRITEV_FIXED` are usable against it. The errors are
+/// [`Reactor::register_buffer`]'s, plus [`RegisterError::NoReactor`].
 ///
 /// # Safety
 ///
 /// `ptr..ptr+len` must stay valid, unmoved and not freed until the guard is
 /// dropped (and forever if the guard is [`FixedBuffer::leak`]ed), because the
 /// kernel may DMA into it. All ops naming the index must have drained
-/// before the guard is dropped. If a fixed read will name the index, the range
-/// must also be writable, and no Rust reference may cover the bytes that the
-/// kernel writes while that op is in flight.
+/// before the guard is dropped.
 pub unsafe fn register_fixed_buffer(
-    ptr: *mut u8,
+    ptr: *const u8,
     len: usize,
 ) -> Result<FixedBuffer, RegisterError> {
     let reactor = Reactor::current().map_err(|_| RegisterError::NoReactor)?;
@@ -112,6 +102,8 @@ pub fn fixed_buffers_free() -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::register_fixed_buffer;
     use crate::{QueueRuntime, RingConfig};
 
@@ -125,11 +117,11 @@ mod tests {
                 eprintln!("kernel lacks fixed buffers; skipping");
                 return;
             }
-            let mut buf = vec![0u8; 4096];
+            let buf = vec![0u8; 4096];
             let base = rt.reactor().fixed_buffers_free();
             for _ in 0..200 {
                 // SAFETY: `buf` outlives the guard, which is dropped each iteration.
-                let g = unsafe { register_fixed_buffer(buf.as_mut_ptr(), buf.len()) }
+                let g = unsafe { register_fixed_buffer(buf.as_ptr(), buf.len()) }
                     .expect("slot available");
                 drop(g);
             }
@@ -142,22 +134,23 @@ mod tests {
     #[test]
     fn leaked_fixed_buffer_keeps_slot_and_releases_reactor() {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+        let reactor = Rc::clone(rt.reactor());
         rt.block_on(async {
-            if rt.reactor().fixed_buffer_table().is_err() {
+            if reactor.fixed_buffer_table().is_err() {
                 eprintln!("kernel lacks fixed buffers; skipping");
                 return;
             }
             // Leaked on purpose: the registration must outlive the guard.
-            let buf: &'static mut [u8] = Box::leak(vec![0u8; 4096].into_boxed_slice());
-            let strong = rt.reactor_refs();
-            let base = rt.reactor().fixed_buffers_free();
+            let buf: &'static [u8] = Box::leak(vec![0u8; 4096].into_boxed_slice());
+            let strong = Rc::strong_count(&reactor);
+            let base = reactor.fixed_buffers_free();
             // SAFETY: `buf` is leaked, so it outlives the leaked registration.
-            let g = unsafe { register_fixed_buffer(buf.as_mut_ptr(), buf.len()) }
-                .expect("slot available");
-            assert_eq!(rt.reactor_refs(), strong + 1);
+            let g =
+                unsafe { register_fixed_buffer(buf.as_ptr(), buf.len()) }.expect("slot available");
+            assert_eq!(Rc::strong_count(&reactor), strong + 1);
             g.leak();
-            assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
-            assert_eq!(rt.reactor_refs(), strong);
+            assert_eq!(reactor.fixed_buffers_free(), base - 1);
+            assert_eq!(Rc::strong_count(&reactor), strong);
         });
     }
 }

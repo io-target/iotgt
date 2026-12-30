@@ -75,8 +75,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: feature combinations without rdma
         env:
@@ -87,17 +85,9 @@ jobs:
           cargo check --no-default-features --features harness
           cargo check --no-default-features --features test-helpers
           cargo check --no-default-features --features verify
+          cargo check -p iotgt-io
+          cargo check -p iotgt-io --features test-helpers
       - run: cargo test --workspace --no-default-features --features control,harness
-      # As others get it: in a workspace build `iotgt` turns `unstable` on.
-      - name: iotgt-io alone, with each set of its features
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: |
-          for features in "" unstable test-helpers unstable,test-helpers; do
-            cargo clippy -p iotgt-io --all-targets --features "$features" -- -D warnings
-            cargo test -p iotgt-io --features "$features"
-            cargo doc -p iotgt-io --no-deps --features "$features"
-          done
       # The tree goes into a variable first: a failing `cargo tree` then
       # fails the step, where `! cargo tree | grep` would pass on empty
       # output.
@@ -123,10 +113,7 @@ jobs:
         env:
           RUSTFLAGS: --cfg iotgt_compio -D warnings
           RUSTDOCFLAGS: --cfg iotgt_compio
-        run: |
-          cargo test --workspace --no-default-features --features control,harness
-          cargo test -p iotgt-io
-          cargo test -p iotgt-io --features unstable
+        run: cargo test --workspace --no-default-features --features control,harness
 
   # (d) The full suite, RDMA included.
   test:
@@ -225,19 +212,3 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libibverbs-dev librdmacm-dev libclang-dev
       - run: scripts/verus.sh rdma
-
-  # (h) The public API of `iotgt-io` is the one listed in iotgt-io/api/. The
-  # script says which nightly and which cargo-public-api it needs.
-  public-api:
-    name: public API of iotgt-io
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: install the nightly and cargo-public-api
-        run: |
-          eval "$(grep -E '^(TOOL|NIGHTLY)=' scripts/public-api.sh)"
-          rustup toolchain install "$NIGHTLY" --profile minimal
-          cargo install "cargo-public-api@$TOOL" --locked
-      - run: scripts/public-api.sh

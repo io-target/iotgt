@@ -13,7 +13,7 @@ use crate::ops::{BackendFd, SharedFd};
 use crate::request;
 
 /// How compio does a request.
-pub(crate) trait ToCompio {
+pub trait ToCompio {
     /// The op that does this request. An error means that nothing was
     /// submitted; `Unsupported`, that this driver cannot do it.
     ///
@@ -192,7 +192,7 @@ fn accept(fd: RawFd) -> io::Result<usize> {
     ready(fd, libc::POLLIN)?;
     let null = std::ptr::null_mut();
     // SAFETY: the address pointers may be null.
-    check(unsafe { libc::accept4(fd, null, null.cast(), libc::SOCK_CLOEXEC) })
+    check(unsafe { libc::accept4(fd, null, null.cast(), 0) })
 }
 
 impl ToCompio for request::Accept {
@@ -315,7 +315,6 @@ fn unsupported() -> io::Result<NoOp> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(feature = "unstable")]
 impl ToCompio for request::RecvMulti {
     fn op(&self, _: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
         unsupported()
@@ -334,7 +333,7 @@ impl ToCompio for request::SendZcVecFixed {
     }
 }
 
-#[cfg(all(test, feature = "unstable"))]
+#[cfg(test)]
 mod tests {
     use std::io;
     use std::os::unix::net::UnixStream;
@@ -347,8 +346,7 @@ mod tests {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async {
             let (a, _b) = UnixStream::pair().unwrap();
-            // SAFETY: no ring is named, and nothing is submitted.
-            let op = unsafe { ops::recv_multi(&ops::SharedFd::new(a), 0) };
+            let op = ops::recv_multi(&ops::SharedFd::new(a), 0);
             assert_eq!(op.unwrap_err().kind(), io::ErrorKind::Unsupported);
             assert_eq!(rt.reactor().pending_ops(), 0);
         });

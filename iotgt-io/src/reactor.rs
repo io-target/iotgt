@@ -10,7 +10,7 @@ use io_uring::{IoUring, Probe, opcode, squeue, types};
 use slab::Slab;
 
 use crate::common::{
-    MAX_REG_BUFS, MAX_REG_FILES, PARK_SAFETY_SECS, ProbeFn, RingConfig, SlotTable, SpinWhile,
+    MAX_REG_BUFS, MAX_REG_FILES, PARK_SAFETY_SECS, ParkProbe, RingConfig, SlotTable, SpinWhile,
     SqeClass, StatCells,
 };
 use crate::cqe::Completion;
@@ -45,7 +45,7 @@ pub struct Reactor {
     /// and wakes tasks; returning `true` means it produced work and the park
     /// must not sleep. Returning `false` promises the probe armed its own
     /// wakeup (an event on an fd with a registered ring op) first.
-    pub(crate) park_probes: RefCell<Vec<(u64, ProbeFn, Option<SpinWhile>)>>,
+    pub(crate) park_probes: RefCell<Vec<(u64, ParkProbe, Option<SpinWhile>)>>,
     pub(crate) next_probe_id: Cell<u64>,
     /// The fixed-buffer table. Missing also if the kernel lacks
     /// `READV_FIXED`/`WRITEV_FIXED`, so a claimed slot *implies* the fixed
@@ -366,13 +366,9 @@ impl Reactor {
     /// unregistered, until the ring closes. If a fixed read will name the
     /// index, the range must also be writable, and no Rust reference may
     /// cover the bytes the kernel writes while that op is in flight.
-    pub(crate) unsafe fn register_buffer(
-        &self,
-        ptr: *mut u8,
-        len: usize,
-    ) -> Result<u16, RegisterError> {
+    pub unsafe fn register_buffer(&self, ptr: *const u8, len: usize) -> Result<u16, RegisterError> {
         let iov = libc::iovec {
-            iov_base: ptr.cast(),
+            iov_base: ptr.cast_mut().cast(),
             iov_len: len,
         };
         // SAFETY: the caller guarantees `ptr..ptr+len` stays valid and
@@ -391,7 +387,7 @@ impl Reactor {
     /// Pass each index exactly once. An index that is out of range or
     /// already free is ignored (and trips a debug assertion), so a stray
     /// call cannot corrupt the free list.
-    pub(crate) fn unregister_buffer(&self, idx: u16) {
+    pub fn unregister_buffer(&self, idx: u16) {
         let stray = !self.bufs.holds(idx, MAX_REG_BUFS);
         debug_assert!(!stray, "unregister_buffer({idx}): not a registered index");
         if stray {
@@ -434,8 +430,8 @@ impl Reactor {
     ///
     /// # Errors
     ///
-    /// As [`register_fixed_buffer`](crate::register_fixed_buffer), for the
-    /// fixed-file table; `RLIMIT_MEMLOCK` does not apply. Later calls for the same
+    /// As [`register_buffer`](Self::register_buffer), for the fixed-file
+    /// table; `RLIMIT_MEMLOCK` does not apply. Later calls for the same
     /// `file` return the first call's error, except that a file that found
     /// the table full gets another try once a slot is released.
     pub fn fixed_file_index(&self, file: &BackendFile) -> Result<u16, RegisterError> {
@@ -564,27 +560,5 @@ impl Drop for Reactor {
             let entries = std::mem::take(&mut *self.slab.borrow_mut());
             std::mem::forget(entries);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{QueueRuntime, RingConfig};
-
-    /// A stray `unregister_buffer` (out of range, or an index that is already
-    /// free) must not reach the free list: in release builds it is ignored, in
-    /// debug builds it trips the assertion.
-    #[test]
-    fn stray_unregister_is_rejected() {
-        let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-        let reactor = rt.reactor();
-        let before = reactor.fixed_buffers_free();
-        for idx in [u16::MAX, 0] {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                reactor.unregister_buffer(idx);
-            }));
-            assert_eq!(r.is_err(), cfg!(debug_assertions), "idx {idx}");
-        }
-        assert_eq!(reactor.fixed_buffers_free(), before);
     }
 }

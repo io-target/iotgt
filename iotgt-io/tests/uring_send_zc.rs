@@ -11,7 +11,7 @@ use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use iotgt_io::ops::SharedFd;
-use iotgt_io::{QueueRuntime, RingConfig, ops, register_fixed_buffer};
+use iotgt_io::{QueueRuntime, RingConfig, ops};
 
 /// A connected loopback pair, as `(client, server)`.
 fn tcp_pair() -> (SharedFd, SharedFd) {
@@ -45,7 +45,7 @@ fn gather_msg(a: &[u8], b: &[u8]) -> ([libc::iovec; 2], libc::msghdr) {
 fn zc_send_two_cqes_and_reassembly() {
     let (client, server) = tcp_pair();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor();
+    let reactor = rt.reactor().clone();
 
     rt.block_on(async move {
         let a = b"hdr:".to_vec();
@@ -89,7 +89,7 @@ fn zc_send_two_cqes_and_reassembly() {
 fn zc_vectored_fixed_buf_send() {
     let (client, server) = tcp_pair();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor();
+    let reactor = rt.reactor().clone();
 
     rt.block_on(async move {
         if reactor.fixed_buffer_table().is_err() {
@@ -102,18 +102,18 @@ fn zc_vectored_fixed_buf_send() {
         let mut arena = vec![0u8; 64 * 1024].into_boxed_slice();
         arena[..4].copy_from_slice(b"hdr:");
         arena[4096..4096 + 32 * 1024].fill(0xa5);
-        // SAFETY: `arena` is a boxed slice declared before the guard, so
-        // dropped after it. The one op that names the index is awaited to its
-        // notification; a failed assertion before that is tolerated in a test,
-        // as the kernel keeps its own pin on the pages and only sends them.
-        let fixed = match unsafe { register_fixed_buffer(arena.as_mut_ptr(), arena.len()) } {
-            Ok(fixed) => fixed,
+        // SAFETY: `arena` is a boxed slice that lives to the end of this
+        // block and is unregistered before it drops on every path that
+        // returns. A failed assertion unwinds with the slot still
+        // registered; the kernel keeps its own pin on the pages and this
+        // test only sends from them, so that is tolerated in a test.
+        let idx = match unsafe { reactor.register_buffer(arena.as_ptr(), arena.len()) } {
+            Ok(idx) => idx,
             Err(e) => {
                 eprintln!("skip: {e}");
                 return;
             }
         };
-        let idx = fixed.index();
         let (hdr_len, pay_len) = (4usize, 32 * 1024usize);
         let iovs = [
             libc::iovec {
@@ -141,6 +141,7 @@ fn zc_vectored_fixed_buf_send() {
             {
                 eprintln!("skip: kernel lacks SEND_ZC vectored fixed-buf: {e}");
                 let _ = op.into_notif().await;
+                reactor.unregister_buffer(idx);
                 return;
             }
             Err(e) => panic!("vectored fixed-buf ZC send: {e}"),
@@ -160,6 +161,7 @@ fn zc_vectored_fixed_buf_send() {
         assert!(got[4..].iter().all(|&x| x == 0xa5), "payload corrupted");
 
         let _copied = op.into_notif().await; // loopback degrades to copy
+        reactor.unregister_buffer(idx);
         assert_eq!(reactor.pending_ops(), 0, "notif must be terminal");
     });
 }
@@ -189,7 +191,7 @@ fn zc_short_send_multiple_notifs() {
     let (client, server) = tcp_pair();
     set_sndbuf(&client, 4096);
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor();
+    let reactor = rt.reactor().clone();
 
     rt.block_on(async move {
         let payload = vec![0x5au8; 1 << 20];
@@ -256,7 +258,7 @@ fn zc_short_send_multiple_notifs() {
 fn dropped_zc_notif_reclaims_via_orphan() {
     let (client, server) = tcp_pair();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor();
+    let reactor = rt.reactor().clone();
 
     rt.block_on(async move {
         let a = b"x".to_vec();
@@ -290,7 +292,7 @@ fn dropped_zc_notif_reclaims_via_orphan() {
 fn dropped_zc_op_before_result_reclaims() {
     let (client, _server) = tcp_pair();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor();
+    let reactor = rt.reactor().clone();
 
     rt.block_on(async move {
         let a = b"y".to_vec();

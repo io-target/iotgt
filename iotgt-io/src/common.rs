@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::io;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use slab::Slab;
 
@@ -58,7 +58,6 @@ pub enum SqeClass {
 /// owning thread's `Cell` counters; obtainable only on that thread
 /// (via [`Reactor::stats`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct ReactorStats {
     /// Park-hook waits (`submit_and_wait` from `on_thread_park`) — the
     /// thread's idle `io_uring_enter` count, and the syscall-batching
@@ -131,15 +130,7 @@ impl StatCells {
 }
 
 /// Ring geometry for one queue thread.
-///
-/// Fields may be added, so start from the default:
-///
-/// ```
-/// let mut c = iotgt_io::RingConfig::default();
-/// c.sq_entries = 512;
-/// ```
 #[derive(Debug, Clone, Copy)]
-#[non_exhaustive]
 pub struct RingConfig {
     /// SQ ring entries (power of two).
     pub sq_entries: u32,
@@ -158,36 +149,12 @@ impl Default for RingConfig {
 
 /// A transport park-probe: drains a foreign completion source before the
 /// thread sleeps (see [`Reactor::add_park_probe`]).
-pub(crate) type ProbeFn = Box<dyn Fn() -> bool>;
+pub(crate) type ParkProbe = Box<dyn Fn() -> bool>;
 
 /// Spin predicate for a park-probe: evaluated on every park pass; `true`
 /// keeps the thread busy-spinning (poll mode with IO in flight), `false`
 /// lets it sleep (the probe must have armed a wake source by then).
 pub(crate) type SpinWhile = Box<dyn Fn() -> bool>;
-
-/// A park-probe that [`add_park_probe`](crate::add_park_probe) registered;
-/// dropping this removes it.
-///
-/// It stays on its thread (it is not `Send`), but does not keep the reactor
-/// alive: the probes end with the reactor, and dropping this later does nothing.
-///
-/// # Panics
-///
-/// It must not be dropped inside a probe or a `spin` predicate: that panics.
-#[derive(Debug)]
-#[must_use = "dropping it removes the probe"]
-pub struct ParkProbe {
-    pub(crate) reactor: Weak<Reactor>,
-    pub(crate) id: u64,
-}
-
-impl Drop for ParkProbe {
-    fn drop(&mut self) {
-        if let Some(reactor) = self.reactor.upgrade() {
-            reactor.remove_park_probe(self.id);
-        }
-    }
-}
 
 /// The slots of one of the ring's sparse fixed tables.
 pub(crate) struct SlotTable {
@@ -243,7 +210,6 @@ impl SlotTable {
 /// io_uring capabilities of the running kernel that iotgt cares about.
 #[derive(Debug, Clone, Copy)]
 #[allow(missing_docs)]
-#[non_exhaustive]
 pub struct Features {
     /// `SINGLE_ISSUER | DEFER_TASKRUN` ring creation works (6.1+).
     pub defer_taskrun: bool,
@@ -274,8 +240,8 @@ pub struct Features {
 }
 
 impl Features {
-    /// Everything that the data path of a queue thread needs.
-    pub fn data_path_ok(&self) -> bool {
+    /// Everything the phase-1 data path requires.
+    pub fn phase1_ok(&self) -> bool {
         self.defer_taskrun
             && self.recv
             && self.send
@@ -364,7 +330,7 @@ impl Reactor {
     /// letting the pass reach the sleep. The park hook is the *real* parker
     /// here: it must not return without a woken waker, because returning
     /// puts the thread on tokio's condvar, which ring CQEs cannot wake.
-    pub(crate) fn add_park_probe(&self, probe: ProbeFn, spin: Option<SpinWhile>) -> u64 {
+    pub fn add_park_probe(&self, probe: ParkProbe, spin: Option<SpinWhile>) -> u64 {
         let id = self.next_probe_id.get();
         self.next_probe_id.set(id + 1);
         self.park_probes.borrow_mut().push((id, probe, spin));
@@ -372,12 +338,10 @@ impl Reactor {
     }
 
     /// Remove a probe registered by [`Self::add_park_probe`].
-    pub(crate) fn remove_park_probe(&self, id: u64) {
-        let mut probes = self.park_probes.borrow_mut();
-        let found = probes.iter().position(|(pid, _, _)| *pid == id);
-        let removed = found.map(|i| probes.remove(i));
-        drop(probes); // first: `removed` may own another `ParkProbe`
-        drop(removed);
+    pub fn remove_park_probe(&self, id: u64) {
+        self.park_probes
+            .borrow_mut()
+            .retain(|(pid, _, _)| *pid != id);
     }
 
     /// Run every park-probe; `true` if any produced work (woke a waker).
@@ -421,7 +385,7 @@ impl Reactor {
 
     /// Zero the ring counters (owning thread only) — the stats-clear
     /// path; in-flight ops keep counting from zero.
-    pub(crate) fn reset_stats(&self) {
+    pub fn reset_stats(&self) {
         self.stats.parks.set(0);
         self.stats.sqes.set(0);
         self.stats.send_sqes.set(0);
@@ -450,8 +414,8 @@ impl Reactor {
     }
 
     /// Why this ring has no fixed-buffer table, if it has none. It never gets
-    /// one later, so every [`register_fixed_buffer`](crate::register_fixed_buffer)
-    /// then fails with this error. `Ok` does not mean the next one succeeds.
+    /// one later, so every [`register_buffer`](Self::register_buffer) then
+    /// fails with this error. `Ok` does not mean the next one succeeds.
     pub fn fixed_buffer_table(&self) -> Result<(), RegisterError> {
         self.bufs.table
     }
