@@ -1,4 +1,4 @@
-# Spec: a generic operation layer in `iotgt::uring`
+# Spec: a generic operation layer in `iotgt_io`
 
 Issue [#81](https://github.com/io-target/iotgt/issues/81), part of
 [#80](https://github.com/io-target/iotgt/issues/80): the requests, a second
@@ -12,7 +12,7 @@ need a second copy of every constructor and future.
 
 ## Solution
 
-One thin layer in `iotgt::uring`:
+One thin layer in `iotgt_io` (then a module of `iotgt`):
 
 ```
 ops constructors --> request struct --> its `ToSqe` --> reactor --> Completion --> op futures
@@ -31,7 +31,7 @@ which kind it is.
 
 A second backend adds a trait of its own, an `impl` of it for each
 struct, its own reactor and its own `Completion`, with the same methods.
-`uring/mod.rs` picks the backend; `ops.rs` and `op.rs` do not know which
+`iotgt-io/src/lib.rs` picks the backend; `ops.rs` and `op.rs` do not know which
 one it is.
 
 ### Requests
@@ -70,7 +70,7 @@ raw forms are storage reads and writes.
 
 ### `ToSqe`
 
-- The trait has no path outside `uring`, so the set of requests is closed:
+- The trait has no path outside `iotgt-io`, so the set of requests is closed:
   nobody else can add one.
 - Each `impl` is a few lines. One helper names the file of an SQE, a raw
   fd or a registered one, so that no `impl` repeats it.
@@ -111,7 +111,7 @@ lists them all the same.
 and `compio-buf` 0.8.4, from crates.io. A crate with a git dependency
 cannot be published.
 
-**What it has**, under `src/uring/compio/`:
+**What it has**, under `iotgt-io/src/compio/`:
 
 - its own trait, `ToCompio`: a request to the compio op that does it. The
   submit path names the driver's trait through one alias, `Lower`;
@@ -188,7 +188,7 @@ queue depth 32 2 to 3.5%.
 ## Acceptance
 
 1. Each commit builds and passes the tests alone.
-2. No file in `uring` but `sqe.rs` names an io_uring opcode for an
+2. No file in `iotgt-io` but `sqe.rs` names an io_uring opcode for an
    operation. The reactor and the feature probe keep the ones they use for
    cancel and probing.
 3. No file but `cqe.rs` reads io_uring flag bits or calls
@@ -209,7 +209,7 @@ queue depth 32 2 to 3.5%.
 11. There, a test submits each request that compio cannot do and gets
     `Unsupported`, through its function and through `submit`; and one drops the future of a file op, closes the fd, and
     shows that the op did not touch another file.
-12. On both drivers a doc test and `tests/uring_submit.rs` submit requests
+12. On both drivers a doc test and `iotgt-io/tests/uring_submit.rs` submit requests
     through the public `submit`.
 13. The compio driver's speed for the reads of point 6 is reported. There is
     no bar for it.

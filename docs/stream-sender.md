@@ -30,8 +30,8 @@ Other stream protocols (iSCSI, NBD) would use it the same way.
 - [1. Why a separate harness](#1-why-a-separate-harness)
 - [2. Layering](#2-layering)
 - [3. Data structures](#3-data-structures)
-  - [3.1 `GatherBatch` (`src/uring/sendbatch.rs`)](#31-gatherbatch-srcuringsendbatchrs)
-  - [3.2 Send ops (`src/uring/ops.rs`)](#32-send-ops-srcuringopsrs)
+  - [3.1 `GatherBatch` (`iotgt-io/src/sendbatch.rs`)](#31-gatherbatch-iotgt-iosrcsendbatchrs)
+  - [3.2 Send ops (`iotgt-io/src/ops.rs`)](#32-send-ops-iotgt-iosrcopsrs)
   - [3.3 `GatherSendBatch` (private)](#33-gathersendbatch-private)
   - [3.4 `Staged`: the transport's verdict](#34-staged-the-transports-verdict)
   - [3.5 `StreamSender` and `ZcStats`](#35-streamsender-and-zcstats)
@@ -109,7 +109,7 @@ config:
 flowchart TB
     t["transport<br/>message encode + staging closure"] --> s["iotgt::stream<br/>StreamSender: batching, ordering, ZC policy"]
     s --> e["iotgt::engine (no IO)<br/>SlotArray&lt;C&gt;, SendList&lt;W&gt;, BufPool"]
-    s --> u["iotgt::uring (no protocol)<br/>GatherBatch, ops::sendmsg*,<br/>send_zc_vec_fixed_raw, SendZcOp, ZcNotif"]
+    s --> u["iotgt_io (no protocol)<br/>GatherBatch, ops::sendmsg*,<br/>send_zc_vec_fixed_raw, SendZcOp, ZcNotif"]
 ```
 
 Per connection, three kinds of task share one queue's slot engine and
@@ -139,9 +139,9 @@ The send loop pulls it. That is the only coupling.
 ```text
   StreamSender                                   [iotgt::stream]
     batches: [GatherSendBatch; 2]
-       gather: GatherBatch  ------------------>  [iotgt::uring]
+       gather: GatherBatch  ------------------>  [iotgt_io]
        tags_at_cqe, tags_at_notif: Vec<u16>
-       pending_notifs: Vec<ZcNotif>  --------->  [iotgt::uring]
+       pending_notifs: Vec<ZcNotif>  --------->  [iotgt_io]
     inflight: VecDeque<usize>    (<= 2)
     vec_fixed_ok, zc_min_avg, zc_* counters
 
@@ -153,7 +153,7 @@ The send loop pulls it. That is the only coupling.
 The sender owns its batches. It only borrows the slots and the work
 list.
 
-### 3.1 `GatherBatch` (`src/uring/sendbatch.rs`)
+### 3.1 `GatherBatch` (`iotgt-io/src/sendbatch.rs`)
 
 Pure byte/pointer plumbing: a header arena, an iovec list, and a
 short-send cursor. No tags, no async.
@@ -184,7 +184,7 @@ short-send cursor. No tags, no async.
 Because `push_raw` merges contiguous chunks, a batch of only headers
 (for example many data solicitations) becomes a single iovec.
 
-### 3.2 Send ops (`src/uring/ops.rs`)
+### 3.2 Send ops (`iotgt-io/src/ops.rs`)
 
 | Function | Opcode | Returns | CQEs |
 |---|---|---|---|

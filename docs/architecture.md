@@ -236,13 +236,13 @@ Handshakes are rare, so one thread is enough.
 | `Any` | the next IO thread, round-robin |
 
 **Mailbox rule.** A queue thread can be reached only through its
-mailbox (`iotgt::uring::mailbox`):
+mailbox (`iotgt_io::mailbox`):
 
 - It is a mutex-protected queue plus an eventfd doorbell.
 - The queue thread keeps a poll armed on the eventfd in its ring, so a
   doorbell wakes it even inside `io_uring_enter`. A poll takes nothing
   from the eventfd, so a `recv` future can be dropped at any time. Test:
-  `tests/uring_mailbox.rs`.
+  `iotgt-io/tests/uring_mailbox.rs`.
 - Queue-thread handles are not `Send`. Only the mailbox sender crosses
   threads.
 
@@ -301,8 +301,15 @@ stateDiagram-v2
 
 ## 3. Module map, cross-module call flow
 
-`iotgt` is one crate with nine modules. A module may import only
-modules below it.
+The repository has two crates, released together with one version number:
+
+- [`iotgt-io`](../iotgt-io) is the I/O layer: reactor, operation futures,
+  mailbox, `BufRing`, `sendbatch` (§4). It depends on no other crate of this
+  project, and can be used without `iotgt`.
+- `iotgt` is the rest, in eight modules, and the first user of `iotgt-io`.
+  Its signatures carry `iotgt_io` types, so a frontend depends on both.
+
+A module may import only what is below it.
 
 ```mermaid
 ---
@@ -314,33 +321,33 @@ flowchart TB
     harness --> control
     harness --> cpus
     harness --> engine
-    harness --> uring
+    harness --> io
     control --> backend
     control --> cpus
     control --> engine
     backend --> engine
-    backend --> uring
+    backend --> io
     queue --> engine
-    queue --> uring
+    queue --> io
     stream --> engine
-    stream --> uring
+    stream --> io
     rdma --> engine
-    rdma --> uring
+    rdma --> io
     fe -.-> queue
     fe -.-> stream
     fe -.-> rdma
+    fe -.-> io["crate iotgt-io"]
 ```
 
 | Module | Role | Feature | May import |
 |--------|------|---------|------------|
-| [`harness`](../src/harness) | `spawn()`, `TargetConfig<P>`, `Transport` trait, `Route`, queue-thread pool, control loop, `fork_per_port`, control client | `harness` | engine, uring, cpus, control |
+| [`harness`](../src/harness) | `spawn()`, `TargetConfig<P>`, `Transport` trait, `Route`, queue-thread pool, control loop, `fork_per_port`, control client | `harness` | engine, cpus, control, `iotgt_io` |
 | [`control`](../src/control) | control socket server (`CtlOps`, `GET_STATS`), `BackendConfig` | `control` | engine, backend, cpus |
-| [`backend`](../src/backend) | built-in backends (`AnyBackend`) | always | engine, uring |
-| [`queue`](../src/queue) | queue lifetime `Queue<C, W>`: install, one task per slot, teardown | always | engine, uring |
-| [`stream`](../src/stream) | `StreamSender` (gather and zero-copy send), `StreamReader` (buffered receive) | always | engine, uring |
-| [`rdma`](../src/rdma) | RDMA verbs and connection manager (§6) | `rdma` | engine, uring |
+| [`backend`](../src/backend) | built-in backends (`AnyBackend`) | always | engine, `iotgt_io` |
+| [`queue`](../src/queue) | queue lifetime `Queue<C, W>`: install, one task per slot, teardown | always | engine, `iotgt_io` |
+| [`stream`](../src/stream) | `StreamSender` (gather and zero-copy send), `StreamReader` (buffered receive) | always | engine, `iotgt_io` |
+| [`rdma`](../src/rdma) | RDMA verbs and connection manager (§6) | `rdma` | engine, `iotgt_io` |
 | [`engine`](../src/engine) | `slotq`, `BufPool`, `ConnPermit`, `Backend` trait, limits | always | nothing, not even an external crate (but `vstd` under `verify`) |
-| [`uring`](../src/uring) | reactor, operation futures, mailbox, `sendbatch` | always | nothing |
 | [`cpus`](../src/cpus) | even CPU grouping by locality | always | nothing |
 
 Rules that keep it clean:
@@ -351,9 +358,9 @@ Rules that keep it clean:
   command and send-work types. `StreamSender` is driven by transport
   closures. `rdma` carries connection private data as opaque bytes.
 - **`tests/layering.rs` checks the table.** A `crate::<sibling>` path
-  outside the allowed set fails the test. So does any external crate in
-  `engine` but `vstd`, the library of Verus, which only the internal
-  feature `verify` brings in.
+  outside the allowed set fails the test. So does `iotgt_io` in `engine`,
+  `cpus` or `control`, and any external crate in `engine` but `vstd`, the
+  library of Verus, which only the internal feature `verify` brings in.
 - **Features.** `control`, `harness` and `rdma` are on by default.
   `rdma` links the system rdma-core and needs libclang to build. Use
   `default-features = false` to build without it.
@@ -385,7 +392,7 @@ runs one reap loop that does both.
 | From → to | What crosses |
 |-----------|--------------|
 | harness → transport | `T::build_port`, `T::ctl_ops`, `T::handshake`, `T::run_queue(conn, on_ctx)`. `on_ctx` registers per-connection stats and the admin connection's event link |
-| transport → uring | operation futures, mailbox |
+| transport → `iotgt-io` | operation futures, mailbox |
 | transport → engine | `QueueCore<C>` / `SlotArray` API. The send-work type `W` belongs to the transport |
 | transport → queue | `Queue::install`, `start(exec)`, `spawn_sender` (stream transports), `shutdown(unwedge, R)` |
 | transport → stream | `StreamSender`, `StreamReader` |
@@ -393,6 +400,9 @@ runs one reap loop that does both.
 | control → protocol | `CtlOps::handle`, `CtlOps::stats_extra` |
 
 ## 4. Reactor: io_uring under Tokio current-thread
+
+The reactor is the crate [`iotgt-io`](../iotgt-io). The source files
+named in this section are in its `src/`.
 
 Each queue thread runs a `QueueRuntime`:
 
@@ -405,12 +415,12 @@ Each queue thread runs a `QueueRuntime`:
 | Ring flags | `SINGLE_ISSUER`, `DEFER_TASKRUN`, `CQSIZE`. Default SQ 256, CQ 1024 |
 | Requests | a constructor in `ops.rs` says what it wants as a request: a plain `Copy` struct, at most 40 bytes, one per kind of operation (19, in `request.rs`). It owns no memory: its pointers follow the constructor's contract. The submit path is generic over the trait `ToSqe`, whose `impl` for the struct gives the SQE. They are in `sqe.rs`, the only file that names an io_uring opcode for an operation. `ops::submit` takes any request and returns the future that belongs to its type (`Request::Op`). It is `unsafe` and keeps nothing alive, neither memory nor fd; most functions of `ops` are one line over it, or over a private form that also keeps a `SharedFd`. The structs are public, but for `RecvMulti`. `ToSqe` has no public path, so no other crate can add a request. Why: [`docs/spec/generic-operation.md`](spec/generic-operation.md) |
 | Operation lifecycle | submitting a request claims a slab entry (`user_data` = its key) and queues the SQE (a syscall only if the queue is full). A poll stores the waker. On the CQE: store a `Completion` and wake |
-| Completions | a `Completion` is the CQE's result and flags as they came (8 bytes), with private fields. Op futures and the reactor ask its methods: `io()`, `more()`, `ring_buffer()`, `zc_copied()`, `accepted_fd()`. Nothing is decoded before that. `cqe.rs` is the only file that knows io_uring's completion flags. The type is public, but only `uring` makes one |
+| Completions | a `Completion` is the CQE's result and flags as they came (8 bytes), with private fields. Op futures and the reactor ask its methods: `io()`, `more()`, `ring_buffer()`, `zc_copied()`, `accepted_fd()`. Nothing is decoded before that. `cqe.rs` is the only file that knows io_uring's completion flags. The type is public, but only `iotgt-io` makes one |
 | Parking | no `io_uring_enter` while tasks run. When idle: reap, run transport park-probes (RDMA CQ drain), then `submit_and_wait(1)` with a 1 s safety timeout. So: one syscall per idle → busy change, none under full load |
 | Poll mode | a transport can make the park hook spin instead of sleep (`iotgt-nvme`'s RDMA `--poll`) |
 | Fixed tables | 1024 buffer slots and 64 file slots per ring, reserved at ring setup. A connection's data pool must register, or it is refused (§5, Install); a queue thread whose ring gets no buffer table does not start, and `harness::spawn` fails on a kernel without the ops; a backend file that cannot stays on its plain fd. A failure is a `RegisterError`: `NoReactor`, `Unsupported` (kernel before 6.15), `TableFull`, or `Refused(errno)`. `Refused(ENOMEM)` on a buffer is nearly always `RLIMIT_MEMLOCK`; `Refused(EMFILE)` on every file means `RLIMIT_NOFILE` is below 64. Test: `tests/uring_register_error.rs` |
 | Timers | `IORING_OP_TIMEOUT` futures. The control thread uses Tokio time |
-| Cancellation | the **slab entry** owns kernel-visible memory, not the future, and holds a `SharedFd` clone of the socket or eventfd it names: a socket op takes `&SharedFd`, so its fd cannot close, and its number cannot be reused, before the final CQE. A dropped future marks its entry orphaned. The reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the final CQE. A result that no future takes is thrown away; if it is an accepted connection, the reactor closes it. Disk ops take a `BackendFd` instead and are `unsafe`: the backend keeps its file open. Test: `tests/uring_drop_stress.rs` |
+| Cancellation | the **slab entry** owns kernel-visible memory, not the future, and holds a `SharedFd` clone of the socket or eventfd it names: a socket op takes `&SharedFd`, so its fd cannot close, and its number cannot be reused, before the final CQE. A dropped future marks its entry orphaned. The reactor sends a best-effort `ASYNC_CANCEL` and frees the entry only on the final CQE. A result that no future takes is thrown away; if it is an accepted connection, the reactor closes it. Disk ops take a `BackendFd` instead and are `unsafe`: the backend keeps its file open. Test: `iotgt-io/tests/uring_drop_stress.rs` |
 | Fixed files | a slot in the ring's file table belongs to one open `BackendFile`, never to an fd number. Dropping the file, on any thread, bumps a process-wide count. Each reactor compares that count (one atomic load) when it parks and before it registers a file. If it moved, and no abandoned disk op is still in flight, the reactor clears the closed files' slots; an idle thread does so within its 1 s park timeout. A queue thread that lets go last closes the fd on a short-lived, unpinned thread, as a close can be slow. Test: `tests/backend_fd_reuse.rs` |
 
 **Runtime cost of holding the fd.** The `SharedFd` clone in the slab
@@ -439,7 +449,7 @@ Alternatives that were rejected:
 **Drivers.** All of the above is the io_uring driver, the one that is
 built by default. `--cfg iotgt_compio` builds another one in its place, on
 [compio](https://github.com/compio-rs/compio)'s epoll driver and thread
-pool. It shows that nothing above `uring` depends on io_uring; it is not
+pool. It shows that nothing above `iotgt-io` depends on io_uring; it is not
 meant to be fast.
 
 | | io_uring | compio |
@@ -463,11 +473,11 @@ describes only the io_uring driver, too. Limits of the pool: it has at
 most 256 threads per queue thread, and if all are busy the next file op
 holds up the queue thread; and its threads inherit the queue thread's CPU
 affinity. If the system refuses it a new thread, the file op ends with
-`EAGAIN`. The module doc of `src/uring/compio/` lists the other differences.
+`EAGAIN`. The module doc of `iotgt-io/src/compio/` lists the other differences.
 
 ### 4.1 The entry-ownership model
 
-[`src/uring/Reactor.model/`](../src/uring/Reactor.model/Reactor.tla) is a
+[`iotgt-io/src/Reactor.model/`](../iotgt-io/src/Reactor.model/Reactor.tla) is a
 TLA+ model of the Cancellation row above. `testing/tlc.sh` lets TLC try
 every order of building, polling and dropping ops, entering, reaping, and
 the kernel's completions. It does so for 3 ops, one of them multishot, on
@@ -503,8 +513,9 @@ wakers and parking, the fixed tables, a push that fails, an enter that
 takes only a part of the queue, and CQ overflow.
 All limits are at the top of `Reactor.tla`.
 
-**Replay.** `testing/tlc.sh` also runs `tests/uring_drop_stress.rs`. Its
-tests record each op they build, poll and drop, and every wait. TLC must
+**Replay.** `testing/tlc.sh` also runs
+`iotgt-io/tests/uring_drop_stress.rs`. Its tests record each op they
+build, poll and drop, and every wait. TLC must
 find a run of the model that shows the same (`ReactorTrace.tla`), and none
 once the recording is falsified (`trace/*.cfg`).
 
@@ -875,10 +886,10 @@ Controlled by `TargetConfig::pin_threads`.
 | Layer | What |
 |-------|------|
 | Unit | per module (`cargo test`) |
-| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1, §4.1, §5.2), on the traces of `tests/slotq_trace.rs` (§1.1), and on those of `tests/uring_drop_stress.rs` (§4.1). Needs `java`, `cargo` and io_uring, and `curl` for the first run. CI runs it |
+| Models | `testing/tlc.sh`: TLC on the TLA+ models beside the code (§1.1, §4.1, §5.2), on the traces of `tests/slotq_trace.rs` (§1.1), and on those of `iotgt-io/tests/uring_drop_stress.rs` (§4.1). Needs `java`, `cargo` and io_uring, and `curl` for the first run. CI runs it |
 | Layering | the module table of §3 (`tests/layering.rs`); CI builds every feature combination without warnings |
 | Proofs | `scripts/verus.sh` and `scripts/verus.sh rdma` (§11.1) |
-| Reactor | `tests/uring_*.rs`, including `uring_drop_stress.rs` |
+| Reactor | `iotgt-io/tests/`, including `uring_drop_stress.rs`; `tests/uring_register_error.rs` and `tests/uring_rlimit.rs` |
 | Queue, stream, backend | `tests/queue_lifecycle.rs`, `tests/stream_reader.rs`, `tests/stream_sender_fallback.rs`, `tests/backend_file_backend.rs`, `tests/backend_fd_reuse.rs` |
 | Frontend | `tests/blk_frontend.rs`: the `blk` protocol end to end, with no NVMe code |
 | RDMA | `rxe_` loopback tests: need an rxe device, and `IOTGT_RXE_IP` (its netdev's IP) for the CM ones; otherwise they skip. CI sets both up when the runner has `rdma_rxe`. `iotgt-nvme`'s [`testing/run_rdma_loopback.sh`](https://github.com/io-target/iotgt-nvme/blob/main/testing/run_rdma_loopback.sh) runs them in a VM when `IOTGT_RDMA_TEST_BIN` names this library's test binary |
@@ -1085,19 +1096,20 @@ library's.
 | # | Deliverable | Status |
 |---|-------------|--------|
 | M0 | workspace + this document | done |
-| M1 | `iotgt::uring` reactor | done (echo: 0.065 syscalls per operation) |
+| M1 | reactor, now the crate `iotgt-io` | done (echo: 0.065 syscalls per operation) |
 | M11 | transport abstraction: `slotq`, `QueueCore<C>`, the contract of §5 | done |
 | M12 | shared send path: `StreamSender` | done |
 | M13 | shared receive path: `StreamReader` | done |
 | M14 | multi-transport harness: `iotgt::harness`, `Transport` | done |
 
 After M17 the NVMe code moved out to `iotgt-nvme`, and the library
-became one crate.
+became one crate. The reactor then became a crate of its own, `iotgt-io`,
+in the same repository.
 
 ## 13. Risks
 
 | Risk | Mitigation |
 |------|-----------|
 | Reactor orphan or lost wakeup | `uring_drop_stress.rs`; the 1 s park timeout |
-| Gaps in the io-uring crate | feature probe (`iotgt::uring::probe`) |
-| `DEFER_TASKRUN` park subtleties | `examples/echo.rs` strace probe; non-`Send` handles enforce the mailbox rule |
+| Gaps in the io-uring crate | feature probe (`iotgt_io::probe`) |
+| `DEFER_TASKRUN` park subtleties | `iotgt-io/examples/echo.rs` strace probe; non-`Send` handles enforce the mailbox rule |
