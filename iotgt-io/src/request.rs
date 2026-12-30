@@ -18,7 +18,8 @@ use crate::ops::{self, BackendFd};
 
 /// A request that [`ops::submit`] takes: any struct of this module.
 ///
-/// Sealed: only this crate can implement it.
+/// Sealed: only this crate can implement it, or see how a driver does one.
+#[allow(private_bounds)] // `Lower` and `Start` are the seal
 pub trait Request: Lower {
     /// The future that `submit` returns: of one completion, or a stream of
     /// them for a multishot request.
@@ -263,7 +264,7 @@ impl Request for SendZcVecFixed {
     const CLASS: SqeClass = SqeClass::Send;
 }
 
-/// Accept one connection.
+/// Accept one connection. Its socket gets `SOCK_CLOEXEC`.
 #[derive(Debug, Clone, Copy)]
 pub struct Accept {
     /// The listening socket.
@@ -274,7 +275,8 @@ impl Request for Accept {
     type Op = ops::Accept;
 }
 
-/// Accept connections until it fails or is dropped.
+/// Accept connections until it fails or is dropped. Their sockets get
+/// `SOCK_CLOEXEC`.
 #[derive(Debug, Clone, Copy)]
 pub struct AcceptMulti {
     /// The listening socket.

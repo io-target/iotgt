@@ -27,7 +27,7 @@ fn assert_unsupported<T: Debug>(rt: &QueueRuntime, res: io::Result<T>) {
 #[test]
 fn requests_it_cannot_do_are_unsupported() {
     let features = probe().unwrap();
-    assert!(features.phase1_ok());
+    assert!(features.data_path_ok());
     assert!(!features.send_zc && !features.sendmsg_zc);
     assert!(!features.buf_ring && !features.recv_multi);
 
@@ -54,7 +54,7 @@ fn requests_it_cannot_do_are_unsupported() {
         };
         // SAFETY: as above.
         assert_unsupported(&rt, unsafe { ops::submit(&request) });
-        assert_unsupported(&rt, BufRing::new(0, 8192));
+        assert_unsupported(&rt, BufRing::for_connection(8192));
         assert_unsupported(
             &rt,
             ops::poll_add(&fd, (libc::POLLIN | libc::POLLOUT) as u32),

@@ -321,7 +321,9 @@ impl RingMode {
                 // Snapshot the provide gen before arming (lost-wakeup guard —
                 // see BufRing::wait_for_provide).
                 self.armed_gen = self.ring.provide_gen();
-                self.op = Some(ops::recv_multi(fd, self.ring.bgid())?);
+                // SAFETY: the caller of `new_ring` promised that nothing else
+                // receives from this ring.
+                self.op = Some(unsafe { ops::recv_multi(fd, self.ring.bgid()) }?);
             }
             match self.op.as_mut().unwrap().next().await {
                 Some(Ok(chunk)) => {

@@ -54,7 +54,7 @@ fn send_items(
     items: u16,
     len: usize,
 ) -> ZcStats {
-    let reactor = rt.reactor().clone();
+    let reactor = rt.reactor();
     let slots = Rc::new(SlotArray::new(items, 4096, ()));
     let work = SendList::new(items);
     let mut payloads = vec![Vec::new(); usize::from(items)];

@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use crate::Lower;
 use crate::common::SqeClass;
-use crate::op::{MsgResources, MultiOp, Op, Resources, Start};
+use crate::op::{MultiOp, Op, Resources, Start};
 use crate::request::{self, Request, Timespec};
 
 /// A socket or other fd that ring ops keep open until the kernel is done
@@ -129,6 +129,7 @@ impl std::fmt::Debug for SharedFd {
 /// name, in the current thread's fixed-file table, the file the caller
 /// means until then.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum BackendFd {
     /// A plain (non-registered) file descriptor.
     Raw(RawFd),
@@ -263,7 +264,7 @@ unsafe fn submit_on<R: Request>(fd: Option<&SharedFd>, request: &R) -> io::Resul
 /// Read from `fd` at `offset` into an owned buffer.
 ///
 /// For non-seekable fds (sockets via [`recv`], pipes, eventfds) pass
-/// offset 0.
+/// offset 0. If the call returns an error, `buf` is dropped.
 pub fn read_at(fd: &SharedFd, mut buf: Box<[u8]>, offset: u64) -> io::Result<BufOp> {
     let len = buf_len(&buf)?;
     let ptr = buf.as_mut_ptr();
@@ -280,7 +281,8 @@ pub fn read_at(fd: &SharedFd, mut buf: Box<[u8]>, offset: u64) -> io::Result<Buf
     Ok(BufOp { op })
 }
 
-/// Write `buf` to `fd` at `offset`.
+/// Write `buf` to `fd` at `offset`. If the call returns an error, `buf` is
+/// dropped.
 pub fn write_at(fd: &SharedFd, buf: Box<[u8]>, offset: u64) -> io::Result<BufOp> {
     let len = buf_len(&buf)?;
     let ptr = buf.as_ptr();
@@ -297,7 +299,8 @@ pub fn write_at(fd: &SharedFd, buf: Box<[u8]>, offset: u64) -> io::Result<BufOp>
     Ok(BufOp { op })
 }
 
-/// Receive from a socket into an owned buffer.
+/// Receive from a socket into an owned buffer. If the call returns an error,
+/// `buf` is dropped.
 pub fn recv(fd: &SharedFd, mut buf: Box<[u8]>) -> io::Result<BufOp> {
     let len = buf_len(&buf)?;
     let ptr = buf.as_mut_ptr();
@@ -314,7 +317,8 @@ pub fn recv(fd: &SharedFd, mut buf: Box<[u8]>) -> io::Result<BufOp> {
     Ok(BufOp { op })
 }
 
-/// Send an owned buffer on a socket.
+/// Send an owned buffer on a socket. If the call returns an error, `buf` is
+/// dropped.
 pub fn send(fd: &SharedFd, buf: Box<[u8]>) -> io::Result<BufOp> {
     let len = buf_len(&buf)?;
     let ptr = buf.as_ptr();
@@ -329,41 +333,6 @@ pub fn send(fd: &SharedFd, buf: Box<[u8]>) -> io::Result<BufOp> {
         SqeClass::Send,
     )?;
     Ok(BufOp { op })
-}
-
-/// Future of a two-segment vectored send; hands both buffers back.
-#[derive(Debug)]
-pub struct SendVectored {
-    op: Op,
-}
-
-impl Future for SendVectored {
-    type Output = (io::Result<u32>, [Box<[u8]>; 2]);
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let (result, resources) = ready!(self.op.poll_single(cx));
-        Poll::Ready((result.io(), resources.into_msg().bufs))
-    }
-}
-
-/// Vectored send of `header` then `payload` in a single SENDMSG — the
-/// phase-1 "PDU header + data in one op" primitive.
-pub fn send_vectored(
-    fd: &SharedFd,
-    header: Box<[u8]>,
-    payload: Box<[u8]>,
-) -> io::Result<SendVectored> {
-    let msg = MsgResources::new_send(header, payload);
-    let op = Op::submit_classed(
-        Some(fd),
-        &request::SendMsg {
-            fd: fd.as_raw_fd(),
-            msg: &msg.msghdr,
-        },
-        Resources::Msg(msg),
-        SqeClass::Send,
-    )?;
-    Ok(SendVectored { op })
 }
 
 /// Future resolving to one accepted connection.
@@ -388,6 +357,9 @@ impl Future for Accept {
 
 /// Accept one connection on a listening socket. If the future is dropped, a
 /// connection that the kernel accepted for it is closed.
+///
+/// The new socket gets `SOCK_CLOEXEC`: a program that this process starts does
+/// not inherit it.
 pub fn accept(fd: &SharedFd) -> io::Result<Accept> {
     // SAFETY: it names no memory, and the op's slab entry keeps the fd open.
     unsafe { submit_on(Some(fd), &request::Accept { fd: fd.as_raw_fd() }) }
@@ -414,7 +386,8 @@ impl AcceptMulti {
 }
 
 /// Multishot accept: one SQE, a CQE per incoming connection. Dropping the
-/// stream closes the accepted connections that nobody took from it.
+/// stream closes the accepted connections that nobody took from it. The new
+/// sockets get `SOCK_CLOEXEC`, as that of [`accept`] does.
 pub fn accept_multi(fd: &SharedFd) -> io::Result<AcceptMulti> {
     // SAFETY: it names no memory, and the op's slab entry keeps the fd open.
     unsafe { submit_on(Some(fd), &request::AcceptMulti { fd: fd.as_raw_fd() }) }
@@ -636,10 +609,12 @@ impl RecvMultiOp {
 /// Multishot recv drawing buffers from the `bgid` provided-buffer ring.
 /// One SQE; a CQE per received chunk until the group drains or EOF.
 ///
-/// A ring has one consumer: do not call this for the ring of a reader, such as
-/// the `StreamReader` of the crate `iotgt`. The reader would not count the
-/// chunks taken here, and return wrong bytes.
-pub fn recv_multi(fd: &SharedFd, bgid: u16) -> io::Result<RecvMultiOp> {
+/// # Safety
+///
+/// A ring has one consumer: `bgid` must not be the ring of another reader, such
+/// as the `StreamReader` of the crate `iotgt`, neither now nor later. That reader
+/// would not count the chunks taken here, and turn the wrong bytes into slices.
+pub unsafe fn recv_multi(fd: &SharedFd, bgid: u16) -> io::Result<RecvMultiOp> {
     let op = MultiOp::submit_classed(
         Some(fd),
         &request::RecvMulti {
@@ -899,8 +874,8 @@ pub unsafe fn readv_fixed_at_raw(
     iov: *const libc::iovec,
     n: u32,
     offset: u64,
-    buf_index: u16,
     rw_flags: i32,
+    buf_index: u16,
 ) -> io::Result<RawOp> {
     // SAFETY: the caller's contract is that of `submit`.
     unsafe {
@@ -925,8 +900,8 @@ pub unsafe fn writev_fixed_at_raw(
     iov: *const libc::iovec,
     n: u32,
     offset: u64,
-    buf_index: u16,
     rw_flags: i32,
+    buf_index: u16,
 ) -> io::Result<RawOp> {
     // SAFETY: the caller's contract is that of `submit`.
     unsafe {

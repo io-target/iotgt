@@ -394,8 +394,8 @@ impl FileBackend {
             // contract (see there).
             let res = unsafe {
                 match (write, buf_index) {
-                    (true, Some(bi)) => ops::writev_fixed_at_raw(file, ptr, cnt, off, bi, flags),
-                    (false, Some(bi)) => ops::readv_fixed_at_raw(file, ptr, cnt, off, bi, flags),
+                    (true, Some(bi)) => ops::writev_fixed_at_raw(file, ptr, cnt, off, flags, bi),
+                    (false, Some(bi)) => ops::readv_fixed_at_raw(file, ptr, cnt, off, flags, bi),
                     (true, None) => ops::writev_at_raw(file, ptr, cnt, off, flags),
                     (false, None) => ops::readv_at_raw(file, ptr, cnt, off, flags),
                 }

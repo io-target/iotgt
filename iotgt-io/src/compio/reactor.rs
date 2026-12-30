@@ -15,7 +15,7 @@ use compio_driver::{Cancel, Decision, Extra, OpCode, OpType, Proactor, PushEntry
 use slab::Slab;
 
 use crate::common::{
-    MAX_REG_BUFS, MAX_REG_FILES, PARK_SAFETY_SECS, ParkProbe, RingConfig, SlotTable, SpinWhile,
+    MAX_REG_BUFS, MAX_REG_FILES, PARK_SAFETY_SECS, ProbeFn, RingConfig, SlotTable, SpinWhile,
     SqeClass, StatCells,
 };
 use crate::compio::lower::ToCompio;
@@ -30,8 +30,7 @@ use crate::register_error::RegisterError;
 type Done = Rc<RefCell<VecDeque<(usize, Completion)>>>;
 
 /// The slab entry of an op that is being built.
-#[allow(missing_debug_implementations)] // no public path leads to it
-pub struct Entry<'a> {
+pub(crate) struct Entry<'a> {
     /// What the entry will keep open until compio has dropped the op.
     pub(super) fd: &'a mut Option<SharedFd>,
     key: usize,
@@ -136,7 +135,7 @@ pub struct Reactor {
     /// each sleep. A probe drains its own completion source and wakes tasks;
     /// returning `true` means it produced work and the park must not sleep.
     /// Returning `false` promises the probe armed its own wakeup first.
-    pub(crate) park_probes: RefCell<Vec<(u64, ParkProbe, Option<SpinWhile>)>>,
+    pub(crate) park_probes: RefCell<Vec<(u64, ProbeFn, Option<SpinWhile>)>>,
     pub(crate) next_probe_id: Cell<u64>,
     /// Slots are handed out as on io_uring, but nothing is pinned.
     pub(crate) bufs: SlotTable,
@@ -349,14 +348,18 @@ impl Reactor {
     /// must stay valid until [`unregister_buffer`](Self::unregister_buffer) has
     /// been called for the index and every op naming it has drained. This
     /// driver does not use the range itself.
-    pub unsafe fn register_buffer(&self, _: *const u8, _: usize) -> Result<u16, RegisterError> {
+    pub(crate) unsafe fn register_buffer(
+        &self,
+        _: *mut u8,
+        _: usize,
+    ) -> Result<u16, RegisterError> {
         self.bufs.claim(|_| Ok(()))
     }
 
     /// Release a fixed-buffer slot taken by [`register_buffer`](Self::register_buffer).
     /// Pass each index exactly once. An index that is out of range or
     /// already free is ignored (and trips a debug assertion).
-    pub fn unregister_buffer(&self, idx: u16) {
+    pub(crate) fn unregister_buffer(&self, idx: u16) {
         let held = self.bufs.holds(idx, MAX_REG_BUFS);
         debug_assert!(held, "unregister_buffer({idx}): not a registered index");
         if held {
@@ -396,5 +399,27 @@ impl Drop for Reactor {
         // A pool thread still runs. Leak the memory it uses, and the proactor:
         // without that, the thread itself would drop the op, and its `Rc`.
         std::mem::forget(std::mem::take(&mut *self.slab_mut()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{QueueRuntime, RingConfig};
+
+    /// A stray `unregister_buffer` (out of range, or an index that is already
+    /// free) must not reach the free list: in release builds it is ignored, in
+    /// debug builds it trips the assertion.
+    #[test]
+    fn stray_unregister_is_rejected() {
+        let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+        let reactor = rt.reactor();
+        let before = reactor.fixed_buffers_free();
+        for idx in [u16::MAX, 0] {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                reactor.unregister_buffer(idx);
+            }));
+            assert_eq!(r.is_err(), cfg!(debug_assertions), "idx {idx}");
+        }
+        assert_eq!(reactor.fixed_buffers_free(), before);
     }
 }

@@ -5,7 +5,10 @@ use std::os::unix::fs::OpenOptionsExt;
 
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET};
 use iotgt_io::bufring::BufRing;
-use iotgt_io::{BackendFile, QueueRuntime, Reactor, RegisterError, RingConfig};
+use iotgt_io::{
+    BackendFile, FixedBuffer, QueueRuntime, Reactor, RegisterError, RingConfig,
+    register_fixed_buffer,
+};
 
 mod rlimit;
 use rlimit::{LowLimit, memlock_binds, rlimits};
@@ -24,16 +27,16 @@ fn runtime() -> QueueRuntime {
 fn fixed_buffers(reactor: &Reactor) -> bool {
     let supported = reactor.fixed_buffer_table().is_ok();
     if !supported {
-        assert_eq!(register(reactor, &[]), Err(RegisterError::Unsupported));
+        assert_eq!(register(&[]).unwrap_err(), RegisterError::Unsupported);
         eprintln!("kernel lacks fixed buffers; skipping");
     }
     supported
 }
 
-fn register(reactor: &Reactor, buf: &[u8]) -> Result<u16, RegisterError> {
+fn register(buf: &[u8]) -> Result<FixedBuffer, RegisterError> {
     // SAFETY: no op ever names the index, so the kernel never touches `buf`
     // through it; the kernel holds its own pin on the pages.
-    unsafe { reactor.register_buffer(buf.as_ptr(), buf.len()) }
+    unsafe { register_fixed_buffer(buf.as_ptr().cast_mut(), buf.len()) }
 }
 
 /// One aligned page, so that each slot naming it pins one page, not two: a
@@ -75,7 +78,7 @@ fn memlock_refusal_is_enomem() {
     let free = reactor.fixed_buffers_free();
     let enomem = RegisterError::Refused(libc::ENOMEM);
 
-    assert_eq!(register(reactor, &vec![0u8; BIG]), Err(enomem));
+    assert_eq!(register(&vec![0u8; BIG]).unwrap_err(), enomem);
 
     // The layers above pass the reason on.
     assert_eq!(install(BIG).expect_err("past the lock limit"), enomem);
@@ -97,8 +100,8 @@ fn bad_buffer_is_efault() {
     }
     let free = reactor.fixed_buffers_free();
     assert_eq!(
-        register(reactor, &[]),
-        Err(RegisterError::Refused(libc::EFAULT))
+        register(&[]).unwrap_err(),
+        RegisterError::Refused(libc::EFAULT)
     );
     assert_eq!(reactor.fixed_buffers_free(), free, "a refusal took a slot");
 }
@@ -111,22 +114,11 @@ fn full_buffer_table_is_table_full() {
     if !fixed_buffers(reactor) {
         return;
     }
-    // Unregisters on every exit. The slots pin megabytes of the user's lock
-    // limit, and the kernel gives back a closed ring's only later, when the
-    // next test may need them.
-    struct Slots<'r>(&'r Reactor, Vec<u16>);
-    impl Drop for Slots<'_> {
-        fn drop(&mut self) {
-            for idx in self.1.drain(..) {
-                self.0.unregister_buffer(idx);
-            }
-        }
-    }
     let buf = Page([0; 4096]);
-    let mut slots = Slots(reactor, Vec::new());
+    let mut slots = Vec::new();
     while reactor.fixed_buffers_free() > 0 {
-        match register(reactor, &buf.0) {
-            Ok(idx) => slots.1.push(idx),
+        match register(&buf.0) {
+            Ok(slot) => slots.push(slot),
             Err(RegisterError::Refused(libc::ENOMEM)) => {
                 eprintln!("RLIMIT_MEMLOCK too low to fill the table; skipping");
                 return;
@@ -135,7 +127,7 @@ fn full_buffer_table_is_table_full() {
         }
     }
 
-    assert_eq!(register(reactor, &buf.0), Err(RegisterError::TableFull));
+    assert_eq!(register(&buf.0).unwrap_err(), RegisterError::TableFull);
     assert_eq!(
         install(4 * 4096).expect_err("no slot left"),
         RegisterError::TableFull
@@ -144,7 +136,7 @@ fn full_buffer_table_is_table_full() {
     assert_eq!(inner(&err), Some(RegisterError::TableFull), "{err}");
 
     // It needs two slots: with one left, it gives that one back.
-    reactor.unregister_buffer(slots.1.pop().expect("the table was filled"));
+    drop(slots.pop().expect("the table was filled"));
     let err = BufRing::for_connection(8192).expect_err("one slot left");
     assert_eq!(inner(&err), Some(RegisterError::TableFull), "{err}");
     assert_eq!(reactor.fixed_buffers_free(), 1, "a refusal took a slot");
@@ -157,60 +149,48 @@ fn full_buffer_table_is_table_full() {
 fn fixed_buffer_table_accounting() {
     let _lock = rlimits();
     let rt = runtime();
-    let reactor = rt.reactor().clone();
+    let reactor = rt.reactor();
     if reactor.fixed_buffer_table().is_err() {
         eprintln!("kernel lacks fixed buffers; skipping");
         return;
     }
     let buf = Page([0; 4096]);
-    let register = || {
-        // SAFETY: no op ever names these indexes, so the kernel never
-        // touches `buf` through them; all are unregistered before it drops
-        // unless an assertion fails first.
-        unsafe { reactor.register_buffer(buf.0.as_ptr(), buf.0.len()) }
-    };
 
     // Drain the whole table; every slot hands out a distinct index.
-    let mut idxs = Vec::new();
+    let mut slots = Vec::new();
     let full = loop {
-        match register() {
-            Ok(i) => idxs.push(i),
+        match register(&buf.0) {
+            Ok(slot) => slots.push(slot),
             Err(e) => break e,
         }
     };
-    assert!(!idxs.is_empty(), "supported but no slots handed out");
-    let mut uniq = idxs.clone();
+    assert!(!slots.is_empty(), "supported but no slots handed out");
+    let mut uniq: Vec<_> = slots.iter().map(FixedBuffer::index).collect();
     uniq.sort_unstable();
     uniq.dedup();
-    assert_eq!(uniq.len(), idxs.len(), "duplicate indices handed out");
+    assert_eq!(uniq.len(), slots.len(), "duplicate indices handed out");
 
     // Full table declines further registration. A low RLIMIT_MEMLOCK can
     // stop the loop first; that is not checked again, as other rings share
     // the limit and may free some at any time. They may also take some, so
     // leave them room before registering again.
     if full == RegisterError::Refused(libc::ENOMEM) {
-        for i in idxs.drain(..idxs.len() / 2) {
-            reactor.unregister_buffer(i);
-        }
+        slots.drain(..slots.len() / 2);
     } else {
         assert_eq!(full, RegisterError::TableFull);
         assert_eq!(reactor.fixed_buffers_free(), 0);
-        assert_eq!(register(), Err(RegisterError::TableFull));
+        assert_eq!(register(&buf.0).unwrap_err(), RegisterError::TableFull);
     }
 
     // Releasing one slot frees exactly it for reuse.
-    let freed = idxs.pop().unwrap();
-    reactor.unregister_buffer(freed);
+    let slot = slots.pop().unwrap();
+    let freed = slot.index();
+    drop(slot);
     assert_eq!(
-        register(),
-        Ok(freed),
+        register(&buf.0).expect("a free slot").index(),
+        freed,
         "released index should be the one reused"
     );
-
-    for i in idxs {
-        reactor.unregister_buffer(i);
-    }
-    reactor.unregister_buffer(freed);
 }
 
 #[test]
