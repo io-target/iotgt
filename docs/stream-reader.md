@@ -93,7 +93,7 @@ enum Mode { Classic(ClassicMode), Ring(RingMode) }
 
 | | Classic | Ring |
 |---|---|---|
-| Constructor | `StreamReader::new(fd, cap)` | `StreamReader::new_ring(fd, ring)` |
+| Constructor | `StreamReader::new(fd, cap)` | `StreamReader::new_ring(fd, ring)`, `unsafe` (4.1) |
 | Buffer | One scratch `Box<[u8]>` of `cap` bytes | The connection's own `BufRing` (2 sub-buffers) |
 | Recv op | One `ops::recv` per refill | One multishot `ops::recv_multi`, re-armed when it ends |
 | Large-tail direct path | `read_direct_vectored` | Not allowed |
@@ -194,7 +194,14 @@ The reader keeps no op across calls, so it has no `Drop` tripwire
 `BufRing::for_connection(ring_bytes)` builds a provided-buffer ring for
 **one** connection. A shared ring is unsafe: a recv CQE gives only
 `(bid, len)`, and the running per-buffer offset is tracked in
-userspace, so two readers would mix their bytes.
+userspace, so two readers would mix their bytes. One reader could also
+hand back a buffer that the other still reads, and the kernel would
+overwrite it. The type system cannot rule this out, so
+`StreamReader::new_ring` is `unsafe`: the caller promises that nothing
+else receives from the ring while the reader lives, or while a receive it
+left is in flight. That covers a second reader, and `ops::recv_multi` with
+the ring's `bgid`. A ring is not for a later reader either: chunks that the
+first one left are not counted, so the bytes would be wrong.
 
 | Property | Value |
 |---|---|
@@ -266,7 +273,7 @@ depend on `iotgt_io`.
 must give up a borrow the caller holds, because an extra release hands
 the buffer back to the kernel while a write still reads it.
 `SlotData::ring` takes the borrow over, and its drop makes the one
-release, so a transport writes `unsafe` only inside its
+release, so to release, a transport writes `unsafe` only inside its
 `RingProvider::release`, where it forwards to `BufRing::release`.
 
 ## 5. Invariants
