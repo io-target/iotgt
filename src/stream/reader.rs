@@ -123,18 +123,7 @@ impl StreamReader {
     }
 
     /// Ring-backed reader drawing from the connection's own [`BufRing`].
-    /// Give each reader a new ring: chunks that an earlier reader left are
-    /// not counted, so a later one on the same ring can return wrong bytes.
-    ///
-    /// # Safety
-    ///
-    /// While the reader lives, or a recv it left is in flight, nothing else
-    /// may receive from `ring`: no other reader, and no
-    /// [`recv_multi`](ops::recv_multi) with its group id. Another reader
-    /// hands buffers back to the kernel, which then overwrites bytes of a
-    /// [`fill`](Self::fill) window that safe code still reads. Any other
-    /// receiver makes this one return wrong bytes.
-    pub unsafe fn new_ring(fd: SharedFd, ring: Rc<BufRing>) -> StreamReader {
+    pub fn new_ring(fd: SharedFd, ring: Rc<BufRing>) -> StreamReader {
         StreamReader {
             fd,
             mode: Mode::Ring(RingMode {
@@ -310,8 +299,8 @@ impl RingMode {
                 // running offset resets to 0 when the buffer is re-provided.
                 // SAFETY: the chunk had `buf_more` clear and is taken out of
                 // `cur` below, so this is the one call for it. Its window has
-                // ended: it borrowed `self`, and the caller of `new_ring`
-                // promised that nothing else receives from this ring.
+                // ended: it borrowed `self`, and a ring has one reader (see
+                // the module doc of `bufring`).
                 unsafe { self.ring.recv_done(cur.bid) };
             }
             self.cur = None;
@@ -440,8 +429,7 @@ mod tests {
             // 256 KiB ring → two 128 KiB buffers.
             let ring: Rc<BufRing> = BufRing::new(9, 256 * 1024).unwrap();
 
-            // SAFETY: nothing else receives from `ring`.
-            let mut reader = unsafe { StreamReader::new_ring(SharedFd::new(a), ring.clone()) };
+            let mut reader = StreamReader::new_ring(SharedFd::new(a), ring.clone());
 
             // First fill so we learn which buffer the kernel handed out, and
             // borrow it (a zero-copy write holding it open).
@@ -584,8 +572,7 @@ mod tests {
             });
             let out = rt.block_on(async move {
                 let ring: Rc<BufRing> = BufRing::new(11, 256 * 1024).unwrap();
-                // SAFETY: nothing else receives from `ring`.
-                let mut reader = unsafe { StreamReader::new_ring(SharedFd::new(a), ring) };
+                let mut reader = StreamReader::new_ring(SharedFd::new(a), ring);
                 let mut got = Vec::with_capacity(N);
                 while got.len() < N {
                     let win = reader.fill().await.unwrap();
