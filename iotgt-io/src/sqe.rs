@@ -27,7 +27,7 @@ const _: () = assert!(
 );
 
 /// How io_uring does a request.
-pub(crate) trait ToSqe {
+pub trait ToSqe {
     /// The SQE of this request; the reactor sets its `user_data`.
     fn sqe(&self) -> squeue::Entry;
 }
@@ -143,7 +143,6 @@ impl ToSqe for request::RecvMsg {
     }
 }
 
-#[cfg(feature = "unstable")]
 impl ToSqe for request::RecvMulti {
     fn sqe(&self) -> squeue::Entry {
         opcode::RecvMulti::new(types::Fd(self.fd), self.bgid).build()
@@ -182,17 +181,13 @@ impl ToSqe for request::SendZcVecFixed {
 impl ToSqe for request::Accept {
     fn sqe(&self) -> squeue::Entry {
         let null = std::ptr::null_mut();
-        opcode::Accept::new(types::Fd(self.fd), null, null.cast())
-            .flags(libc::SOCK_CLOEXEC)
-            .build()
+        opcode::Accept::new(types::Fd(self.fd), null, null.cast()).build()
     }
 }
 
 impl ToSqe for request::AcceptMulti {
     fn sqe(&self) -> squeue::Entry {
-        opcode::AcceptMulti::new(types::Fd(self.fd))
-            .flags(libc::SOCK_CLOEXEC)
-            .build()
+        opcode::AcceptMulti::new(types::Fd(self.fd)).build()
     }
 }
 

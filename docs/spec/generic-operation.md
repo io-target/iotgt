@@ -58,7 +58,7 @@ one it is.
 | `Readv`, `Writev` | `readv_at_raw`, `readv_fixed_at_raw`; `writev_at_raw`, `writev_fixed_at_raw` |
 | `Fsync`, `Fallocate`, `BlockDiscard` | `fsync`, `fallocate`, `block_discard` |
 | `Recv`, `RecvMsg`, `RecvMulti` | `recv`, `recv_raw`; `recvmsg_raw`; `recv_multi` |
-| `Send`, `SendMsg` | `send`; `sendmsg_raw` |
+| `Send`, `SendMsg` | `send`; `send_vectored`, `sendmsg_raw` |
 | `SendMsgZc`, `SendZcVecFixed` | `sendmsg_zc_raw`, `send_zc_vec_fixed_raw` |
 | `Accept`, `AcceptMulti` | `accept`; `accept_multi` |
 | `Poll`, `PollMulti` | `poll_add`; `poll_add_multi` |
@@ -163,12 +163,10 @@ pub unsafe fn submit<R: Request>(request: &R) -> io::Result<R::Op>;
   future is dropped.
 - The functions in `ops` that own nothing are one line over it. Those that
   take a `SharedFd` go through a private form of it that also keeps the fd.
-  `read_at`, `write_at`, `recv`, `send` and `sleep` own
+  `read_at`, `write_at`, `recv`, `send`, `send_vectored` and `sleep` own
   memory and submit directly.
 - All request structs are public but `RecvMulti`: only the reader of a
-  provided-buffer ring may use one. Since
-  [#88](https://github.com/io-target/iotgt/issues/88) they and `submit` are
-  public only with the feature `unstable`, and `Completion` is private.
+  provided-buffer ring may use one. `Completion` is public, too.
 - `ToSqe` and `ToCompio` have no public path, so no operation comes from
   outside, and no item of our documented API has an `io_uring` type.
 

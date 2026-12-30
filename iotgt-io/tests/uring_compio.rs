@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use iotgt_io::bufring::BufRing;
 use iotgt_io::ops::{BackendFd, SharedFd};
-use iotgt_io::{BackendFile, QueueRuntime, RegisterError, RingConfig, ops, probe};
+use iotgt_io::{BackendFile, QueueRuntime, RegisterError, RingConfig, ops, probe, request};
 
 fn runtime() -> QueueRuntime {
     QueueRuntime::new(RingConfig::default()).unwrap()
@@ -27,7 +27,7 @@ fn assert_unsupported<T: Debug>(rt: &QueueRuntime, res: io::Result<T>) {
 #[test]
 fn requests_it_cannot_do_are_unsupported() {
     let features = probe().unwrap();
-    assert!(features.data_path_ok());
+    assert!(features.phase1_ok());
     assert!(!features.send_zc && !features.sendmsg_zc);
     assert!(!features.buf_ring && !features.recv_multi);
 
@@ -39,10 +39,22 @@ fn requests_it_cannot_do_are_unsupported() {
         let msg: libc::msghdr = unsafe { std::mem::zeroed() };
         // SAFETY: `msg` outlives the call, which submits nothing.
         assert_unsupported(&rt, unsafe { ops::sendmsg_zc_raw(&fd, &raw const msg) });
+        let (raw, msg) = (fd.as_raw_fd(), &raw const msg);
+        let request = request::SendMsgZc { fd: raw, msg };
+        // SAFETY: as above.
+        assert_unsupported(&rt, unsafe { ops::submit(&request) });
         // SAFETY: no segment is named.
         let op = unsafe { ops::send_zc_vec_fixed_raw(&fd, std::ptr::null(), 0, 0) };
         assert_unsupported(&rt, op);
-        assert_unsupported(&rt, BufRing::for_connection(8192));
+        let request = request::SendZcVecFixed {
+            fd: raw,
+            iov: std::ptr::null(),
+            nr_segs: 0,
+            buf_index: 0,
+        };
+        // SAFETY: as above.
+        assert_unsupported(&rt, unsafe { ops::submit(&request) });
+        assert_unsupported(&rt, BufRing::new(0, 8192));
         assert_unsupported(
             &rt,
             ops::poll_add(&fd, (libc::POLLIN | libc::POLLOUT) as u32),
@@ -52,32 +64,6 @@ fn requests_it_cannot_do_are_unsupported() {
         let file = BackendFile::new(tempfile::tempfile().unwrap());
         let index = rt.reactor().fixed_file_index(&file);
         assert_eq!(index, Err(RegisterError::Unsupported));
-    });
-}
-
-#[cfg(feature = "unstable")]
-#[test]
-fn nor_can_submit_do_them() {
-    use iotgt_io::request;
-
-    let rt = runtime();
-    rt.block_on(async {
-        let (a, _b) = UnixStream::pair().unwrap();
-        let fd = a.as_raw_fd();
-        // SAFETY: all-zero is a valid, empty `msghdr`.
-        let msg: libc::msghdr = unsafe { std::mem::zeroed() };
-        let msg = &raw const msg;
-        // SAFETY: `msg` outlives the call, which submits nothing.
-        let op = unsafe { ops::submit(&request::SendMsgZc { fd, msg }) };
-        assert_unsupported(&rt, op);
-        let request = request::SendZcVecFixed {
-            fd,
-            iov: std::ptr::null(),
-            nr_segs: 0,
-            buf_index: 0,
-        };
-        // SAFETY: no segment is named.
-        assert_unsupported(&rt, unsafe { ops::submit(&request) });
     });
 }
 

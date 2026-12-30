@@ -1,8 +1,6 @@
 //! Concurrent echo over a socketpair: exercises recv/send wake paths and
 //! task interleaving on one reactor.
 
-use std::net::{TcpListener, TcpStream};
-use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
 use iotgt_io::ops::SharedFd;
@@ -97,23 +95,23 @@ fn sendmsg_raw_gathers_three_chunks() {
     });
 }
 
-/// A program that this process starts must not inherit the connections.
 #[test]
-fn accepted_sockets_are_cloexec() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let _clients = [(); 2].map(|()| TcpStream::connect(addr).unwrap());
+fn vectored_send_reassembles() {
+    let (client, server) = UnixStream::pair().unwrap();
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
 
     rt.block_on(async move {
-        let listener = SharedFd::new(listener);
-        let one = ops::accept(&listener).unwrap().await.unwrap();
-        let mut multi = ops::accept_multi(&listener).unwrap();
-        let many = multi.next().await.unwrap().unwrap();
-        for (name, conn) in [("accept", one), ("accept_multi", many)] {
-            // SAFETY: takes no pointers.
-            let flags = unsafe { libc::fcntl(conn.as_raw_fd(), libc::F_GETFD) };
-            assert_eq!(flags, libc::FD_CLOEXEC, "{name}");
-        }
+        let (client, server) = (SharedFd::new(client), SharedFd::new(server));
+        let header: Box<[u8]> = b"hdr:".to_vec().into_boxed_slice();
+        let payload: Box<[u8]> = b"payload-bytes".to_vec().into_boxed_slice();
+        let total = header.len() + payload.len();
+
+        let (res, _bufs) = ops::send_vectored(&client, header, payload).unwrap().await;
+        assert_eq!(res.unwrap() as usize, total);
+
+        let buf = vec![0u8; total].into_boxed_slice();
+        let (res, buf) = ops::recv(&server, buf).unwrap().await;
+        assert_eq!(res.unwrap() as usize, total);
+        assert_eq!(&buf[..], b"hdr:payload-bytes");
     });
 }

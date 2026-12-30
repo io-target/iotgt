@@ -18,8 +18,7 @@ use crate::ops::{self, BackendFd};
 
 /// A request that [`ops::submit`] takes: any struct of this module.
 ///
-/// Sealed: only this crate can implement it, or see how a driver does one.
-#[allow(private_bounds)] // `Lower` and `Start` are the seal
+/// Sealed: only this crate can implement it.
 pub trait Request: Lower {
     /// The future that `submit` returns: of one completion, or a stream of
     /// them for a multishot request.
@@ -81,7 +80,6 @@ pub struct Readv {
     /// The flags of `preadv2(2)`, `RWF_*`.
     pub rw_flags: i32,
     /// The registered buffer that every buffer of `iov` lies in, if any.
-    #[cfg_attr(all(iotgt_compio, not(feature = "unstable")), allow(dead_code))]
     pub fixed_buf: Option<u16>,
 }
 
@@ -105,7 +103,6 @@ pub struct Writev {
     /// The flags of `pwritev2(2)`, `RWF_*`.
     pub rw_flags: i32,
     /// The registered buffer that every buffer of `iov` lies in, if any.
-    #[cfg_attr(all(iotgt_compio, not(feature = "unstable")), allow(dead_code))]
     pub fixed_buf: Option<u16>,
 }
 
@@ -194,7 +191,6 @@ impl Request for RecvMsg {
 
 /// Many completions, each with a buffer of the provided-buffer ring `bgid`.
 /// Not public: `ops::recv_multi` is the way to submit it.
-#[cfg(feature = "unstable")]
 #[derive(Clone, Copy)]
 #[cfg_attr(iotgt_compio, allow(dead_code))] // which has no such ring
 pub(crate) struct RecvMulti {
@@ -236,7 +232,6 @@ impl Request for SendMsg {
 /// As [`SendMsg`], without copying the data. It completes twice: with the
 /// result of the send, then when the memory is free again.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(all(iotgt_compio, not(feature = "unstable")), allow(dead_code))]
 pub struct SendMsgZc {
     /// The socket.
     pub fd: RawFd,
@@ -251,7 +246,6 @@ impl Request for SendMsgZc {
 
 /// As [`SendMsgZc`], from a registered buffer.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(all(iotgt_compio, not(feature = "unstable")), allow(dead_code))]
 pub struct SendZcVecFixed {
     /// The socket.
     pub fd: RawFd,
@@ -269,7 +263,7 @@ impl Request for SendZcVecFixed {
     const CLASS: SqeClass = SqeClass::Send;
 }
 
-/// Accept one connection. Its socket gets `SOCK_CLOEXEC`.
+/// Accept one connection.
 #[derive(Debug, Clone, Copy)]
 pub struct Accept {
     /// The listening socket.
@@ -280,8 +274,7 @@ impl Request for Accept {
     type Op = ops::Accept;
 }
 
-/// Accept connections until it fails or is dropped. Their sockets get
-/// `SOCK_CLOEXEC`.
+/// Accept connections until it fails or is dropped.
 #[derive(Debug, Clone, Copy)]
 pub struct AcceptMulti {
     /// The listening socket.

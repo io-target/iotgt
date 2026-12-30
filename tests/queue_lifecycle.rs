@@ -11,7 +11,7 @@ use iotgt::engine::pool::{BufPool, PAGE};
 use iotgt::engine::queue::QueueCore;
 use iotgt::engine::slotq::{SendList, SlotState, Violation};
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown, Unwedge};
-use iotgt_io::{QueueRuntime, RegisterError, RingConfig, ops};
+use iotgt_io::{QueueRuntime, Reactor, RegisterError, RingConfig, ops};
 
 /// Toy command: an id to echo back after `delay_ms`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -313,9 +313,10 @@ fn refused_begin_respond_skips_push() {
 #[test]
 fn dropped_running_handle_leaks() {
     let rt = runtime();
+    let reactor = Rc::clone(rt.reactor());
     let (pool, base) = rt.block_on(async {
         let base = rt.reactor().fixed_buffers_free();
-        let strong = rt.reactor_refs();
+        let strong = Rc::strong_count(&reactor);
         let mut q: Queue<Req, Reply> = install(cfg(4));
         q.start(async |tag, req| echo(tag, req).await);
         let pool = Rc::downgrade(q.core().slots().pool());
@@ -326,7 +327,7 @@ fn dropped_running_handle_leaks() {
         drop(held);
         assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
         // The leak keeps the kernel slot, not the reactor.
-        assert_eq!(rt.reactor_refs(), strong);
+        assert_eq!(Rc::strong_count(&reactor), strong);
         (pool, base)
     });
     // The LocalSet is gone and with it the slot tasks; the leaked queue
@@ -454,9 +455,10 @@ fn exec_started_during_drain_is_waited_for() {
 #[test]
 fn unstarted_drop_with_executing_slot_leaks() {
     let rt = runtime();
+    let reactor = Rc::clone(rt.reactor());
     rt.block_on(async {
         let base = rt.reactor().fixed_buffers_free();
-        let strong = rt.reactor_refs();
+        let strong = Rc::strong_count(&reactor);
         let q: Queue<Req, Reply> = install(cfg(4));
         let pool = Rc::downgrade(q.core().slots().pool());
         // A transport that drives a slot itself (no `start`) can leave it
@@ -474,7 +476,7 @@ fn unstarted_drop_with_executing_slot_leaks() {
         assert!(held.buf_index().is_some(), "index still held");
         assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
         // The leak keeps the kernel slot, not the reactor.
-        assert_eq!(rt.reactor_refs(), strong);
+        assert_eq!(Rc::strong_count(&reactor), strong);
     });
 }
 
@@ -716,6 +718,7 @@ type Seen = (Option<u16>, usize);
 /// pool's index and the free table slots at the moment it drops.
 struct PoolProbe {
     pool: Rc<BufPool>,
+    reactor: Rc<Reactor>,
     seen: Rc<Cell<Option<Seen>>>,
 }
 
@@ -723,7 +726,7 @@ impl Drop for PoolProbe {
     fn drop(&mut self) {
         self.seen.set(Some((
             self.pool.buf_index(),
-            iotgt_io::fixed_buffers_free(),
+            self.reactor.fixed_buffers_free(),
         )));
     }
 }
@@ -743,6 +746,7 @@ fn resources_dropped_after_fixed_buffer_release() {
         let seen = Rc::new(Cell::new(None));
         let probe = PoolProbe {
             pool: Rc::clone(q.core().slots().pool()),
+            reactor: Rc::clone(rt.reactor()),
             seen: Rc::clone(&seen),
         };
         assert_eq!(q.shutdown(|_| {}, probe).await, Teardown::Clean);
@@ -799,8 +803,9 @@ fn unpolled_shutdown_drop_leaks() {
 #[test]
 fn leaked_queue_releases_reactor_reference() {
     let rt = runtime();
+    let reactor = Rc::clone(rt.reactor());
     rt.block_on(async {
-        let strong = rt.reactor_refs();
+        let strong = Rc::strong_count(&reactor);
         let base = rt.reactor().fixed_buffers_free();
 
         // A `Leaked` shutdown.
@@ -808,7 +813,7 @@ fn leaked_queue_releases_reactor_reference() {
             teardown_budget: BUDGET,
             ..cfg(4)
         });
-        assert_eq!(rt.reactor_refs(), strong + 1, "registration");
+        assert_eq!(Rc::strong_count(&reactor), strong + 1, "registration");
         submit_executing(
             q.core(),
             Req {
@@ -819,13 +824,13 @@ fn leaked_queue_releases_reactor_reference() {
         .await;
         let t = q.shutdown(|_| {}, ()).await;
         assert!(matches!(t, Teardown::Leaked { executing: 1, .. }), "{t:?}");
-        assert_eq!(rt.reactor_refs(), strong);
+        assert_eq!(Rc::strong_count(&reactor), strong);
         assert_eq!(rt.reactor().fixed_buffers_free(), base - 1);
 
         // A started handle dropped without shutdown.
         let (q, _got) = echo_queue(cfg(4));
         drop(q);
-        assert_eq!(rt.reactor_refs(), strong);
+        assert_eq!(Rc::strong_count(&reactor), strong);
         assert_eq!(rt.reactor().fixed_buffers_free(), base - 2);
     });
 }

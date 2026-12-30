@@ -7,7 +7,7 @@ use crate::common::Features;
 /// What iotgt can do on this driver. It does not depend on the kernel.
 pub fn probe() -> io::Result<Features> {
     Ok(Features {
-        // Only because `data_path_ok` asks for it: this driver has no such ring.
+        // Only what the phase-1 check asks for: this driver has no such ring.
         defer_taskrun: true,
         recv: true,
         send: true,

@@ -50,16 +50,8 @@ impl QueueRuntime {
 
     /// The thread's reactor (for [`Reactor::pending_ops`],
     /// [`Reactor::drain`], file registration).
-    pub fn reactor(&self) -> &Reactor {
+    pub fn reactor(&self) -> &Rc<Reactor> {
         &self.reactor
-    }
-
-    /// How many references keep the reactor, and so the ring, alive.
-    ///
-    /// Only with `feature = "test-helpers"`. Never use in production.
-    #[cfg(any(test, feature = "test-helpers"))]
-    pub fn reactor_refs(&self) -> usize {
-        Rc::strong_count(&self.reactor)
     }
 }
 
