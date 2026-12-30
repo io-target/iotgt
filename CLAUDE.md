@@ -28,7 +28,7 @@ Run from the repository root.
 
 ```sh
 cargo test                                   # unit + integration tests of both crates
-cargo test -p iotgt-io                       # the I/O layer alone
+cargo test -p iotgt-io                       # the I/O layer alone, as others get it; also with --features unstable|test-helpers|unstable,test-helpers
 cargo test --test uring_echo                 # one integration test file
 cargo test --test layering                   # the module DAG
 cargo test --test blk_frontend               # the test-only blk frontend end to end
@@ -40,6 +40,7 @@ cargo fmt
 cargo doc --no-default-features --features control,harness --no-deps
 testing/tlc.sh                               # TLA+ models (*.model beside the code); needs java, cargo and io_uring
 cargo publish --dry-run                      # both crates; never without --dry-run
+scripts/public-api.sh                        # the public API of `iotgt-io` against iotgt-io/api/*.txt; --bless writes them. Needs a nightly and cargo-public-api
 scripts/verus.sh                             # the Verus proofs; says which release to install
 scripts/verus.sh rdma                        # also those in src/rdma; needs rdma-core
 ```
@@ -70,8 +71,11 @@ comments, new `unsafe` blocks need `// SAFETY:` comments.
 
 `iotgt-io` is the per-thread reactor (io_uring, or compio) with its op
 futures, the mailbox and the Tokio park integration. It depends on no other
-crate of this project. Its only feature, `test-helpers`, is turned on by
-that of `iotgt`.
+crate of this project. Two features, both off by default: `unstable` (the
+request layer and the receive protocol, which `iotgt` turns on) and
+`test-helpers`, turned on by that of `iotgt`. All else that is public is to
+stay as it is once 0.1.0 is released: a new item that is not sure to last goes
+behind `unstable`.
 
 In `iotgt`, `control`, `harness` and `rdma` are default-on features
 (`rdma` links the system rdma-core and needs libclang to build);
@@ -136,8 +140,8 @@ meet only in the queue's slot engine and send list.
   `iotgt-io/tests/uring_drop_stress.rs`). The reactor internals
   (`Reactor::current`, `submit_op`, the slab, `Op`/`MultiOp`/`OpEntry`,
   `ToSqe`, `ToCompio`) are private to `iotgt-io`: `iotgt` cannot
-  reach them. Public are the request structs and `ops::submit`, which is
-  `unsafe`: it keeps nothing alive for its caller.
+  reach them. Public, with the feature `unstable`, are the request structs
+  and `ops::submit`, which is `unsafe`: it keeps nothing alive for its caller.
 - **The module DAG above holds** (`tests/layering.rs`). `engine` stays
   dependency-free (but `vstd`, under `verify`) and in particular must not
   import `iotgt_io`; the pieces that need both live in their own modules

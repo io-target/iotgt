@@ -42,6 +42,7 @@ impl Completion {
     /// The id of the provided buffer this completion filled, if it names one,
     /// and whether the kernel goes on filling that buffer
     /// (`IORING_CQE_F_BUF_MORE`).
+    #[cfg(feature = "unstable")]
     pub fn ring_buffer(self) -> Option<(u16, bool)> {
         let bid = io_uring::cqueue::buffer_select(self.flags)?;
         Some((bid, io_uring::cqueue::buffer_more(self.flags)))
@@ -63,17 +64,14 @@ impl Completion {
 mod tests {
     use super::*;
 
-    /// The kernel's `IORING_CQE_F_*` bits; the buffer id is in the upper half.
-    const F_BUFFER: u32 = 1 << 0;
+    /// The kernel's `IORING_CQE_F_MORE`.
     const F_MORE: u32 = 1 << 1;
-    const F_BUF_MORE: u32 = 1 << 4;
 
     #[test]
     fn methods_decode_result_and_flags() {
         let ok = Completion::new(512, 0);
         assert_eq!(ok.io().unwrap(), 512);
         assert!(!ok.more());
-        assert_eq!(ok.ring_buffer(), None);
         assert!(!ok.zc_copied());
         assert_eq!(ok.accepted_fd(), Some(512));
         assert_eq!(Completion::new(0, 0).accepted_fd(), Some(0));
@@ -83,7 +81,17 @@ mod tests {
         assert_eq!(failed.accepted_fd(), None);
 
         assert!(Completion::new(1, F_MORE).more());
+        assert!(Completion::new(i32::MIN, 0).zc_copied());
+    }
 
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn ring_buffer_decodes_flags() {
+        // More of the kernel's bits; the buffer id is in the upper half.
+        const F_BUFFER: u32 = 1 << 0;
+        const F_BUF_MORE: u32 = 1 << 4;
+
+        assert_eq!(Completion::new(512, 0).ring_buffer(), None);
         let buffer = F_BUFFER | 7 << 16;
         let full = Completion::new(100, buffer);
         assert_eq!(full.ring_buffer(), Some((7, false)));
@@ -91,7 +99,5 @@ mod tests {
         let partly = Completion::new(100, buffer | F_BUF_MORE | F_MORE);
         assert_eq!(partly.ring_buffer(), Some((7, true)));
         assert!(partly.more());
-
-        assert!(Completion::new(i32::MIN, 0).zc_copied());
     }
 }

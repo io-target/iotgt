@@ -315,6 +315,7 @@ fn unsupported() -> io::Result<NoOp> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+#[cfg(feature = "unstable")]
 impl ToCompio for request::RecvMulti {
     fn op(&self, _: &mut Entry<'_>) -> io::Result<impl OpCode + 'static> {
         unsupported()
@@ -333,7 +334,7 @@ impl ToCompio for request::SendZcVecFixed {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "unstable"))]
 mod tests {
     use std::io;
     use std::os::unix::net::UnixStream;

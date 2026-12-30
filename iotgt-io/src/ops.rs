@@ -1,7 +1,7 @@
 //! Operation constructors and their futures.
 //!
-//! A constructor says what it wants as a [`Request`]; the driver knows how to
-//! do it. [`submit`] takes any request.
+//! A constructor says what it wants as a request; the driver knows how to do
+//! it. With the feature `unstable`, `submit` takes any request.
 //!
 //! Owned-buffer ops move a `Box<[u8]>` into the reactor for the op's
 //! lifetime and hand it back on completion — safe under arbitrary future
@@ -244,17 +244,26 @@ start! {
 /// assert_eq!((n, buf), (512, [0; 512]));
 /// # Ok::<(), std::io::Error>(())
 /// ```
+#[cfg(feature = "unstable")]
 #[inline(always)] // as `Op::submit_classed`
 pub unsafe fn submit<R: Request>(request: &R) -> io::Result<R::Op> {
     // SAFETY: the caller's contract is the same.
     unsafe { submit_on(None, request) }
 }
 
-/// As [`submit`], but the op's slab entry keeps a clone of `fd`.
+// The same without the feature, but private: functions below are built on it.
+#[cfg(not(feature = "unstable"))]
+#[inline(always)]
+unsafe fn submit<R: Request>(request: &R) -> io::Result<R::Op> {
+    // SAFETY: the caller's contract is the same.
+    unsafe { submit_on(None, request) }
+}
+
+/// As `submit`, but the op's slab entry keeps a clone of `fd`, if given.
 ///
 /// # Safety
 ///
-/// As [`submit`], except for `fd`.
+/// As `submit`, except for `fd`.
 #[inline(always)] // as `Op::submit_classed`
 unsafe fn submit_on<R: Request>(fd: Option<&SharedFd>, request: &R) -> io::Result<R::Op> {
     // SAFETY: the caller's contract is the same.
@@ -577,11 +586,13 @@ pub unsafe fn recvmsg_raw(fd: &SharedFd, msg: *mut libc::msghdr) -> io::Result<R
 
 /// Stream of received chunks from a multishot recv backed by a
 /// provided-buffer ring ([`crate::bufring::BufRing`]).
+#[cfg(feature = "unstable")]
 #[derive(Debug)]
 pub struct RecvMultiOp {
     op: MultiOp,
 }
 
+#[cfg(feature = "unstable")]
 impl RecvMultiOp {
     /// Next received chunk. `None` on orderly EOF (peer closed) or once the
     /// multishot has fully ended; `Some(Err(ENOBUFS))` when the buffer
@@ -614,6 +625,7 @@ impl RecvMultiOp {
 /// A ring has one consumer: `bgid` must not be the ring of another reader, such
 /// as the `StreamReader` of the crate `iotgt`, neither now nor later. That reader
 /// would not count the chunks taken here, and turn the wrong bytes into slices.
+#[cfg(feature = "unstable")]
 pub unsafe fn recv_multi(fd: &SharedFd, bgid: u16) -> io::Result<RecvMultiOp> {
     let op = MultiOp::submit_classed(
         Some(fd),
