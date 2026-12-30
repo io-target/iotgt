@@ -27,7 +27,9 @@ this repository: a per-thread io_uring reactor (`SINGLE_ISSUER |
 DEFER_TASKRUN`) and op futures under a Tokio current-thread runtime; idle
 waits are one `submit_and_wait`. Cross-thread entry goes only through a
 mailbox. `iotgt`'s signatures carry `iotgt_io` types, so a frontend depends
-on both crates.
+on both crates. `iotgt` turns on the feature `unstable` of `iotgt-io`, so a
+frontend sees those items too; they may change in any release
+([Stability](iotgt-io/README.md#stability)).
 
 The library names no protocol: a frontend plugs in through the
 `Transport` trait (harness), `CtlOps` (control) and `CmAdmit` (RDMA

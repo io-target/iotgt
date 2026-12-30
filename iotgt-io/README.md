@@ -53,6 +53,15 @@ Both are off by default.
 | `unstable` | the operations as plain structs (`request`, `ops::submit`), and multishot receive into a `BufRing` (`ops::recv_multi`, `RecvChunk`, and the methods of `BufRing` that count and return what was received) |
 | `test-helpers` | internal counters and constructors for integration tests; never in production |
 
+## Stability
+
+From 0.1.0 on, releases follow Cargo's rules for semantic versions. Not
+covered are the features `unstable` and `test-helpers` and the compio driver:
+they may change in any release. `iotgt` turns `unstable` on, so a crate that
+depends on `iotgt` sees those items too; that is no promise. `libc` 0.2 and
+Tokio 1 are public dependencies. A release that needs a newer Rust or Linux is
+a minor one.
+
 ## Rules it keeps
 
 - No allocation, lock or atomic read-modify-write on the I/O path of the

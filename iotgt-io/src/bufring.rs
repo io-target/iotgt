@@ -26,6 +26,9 @@
 //! (`alloc_bgid`) so the connections multiplexed onto one io_uring get
 //! distinct group ids; the id is freed back on [`BufRing`] drop.
 //!
+//! Buffer ids, group ids and fixed-buffer indices are plain `u16`s, as in the
+//! kernel's interface, and stay so.
+//!
 //! Layout follows the kernel ABI: an array of `io_uring_buf` entries whose
 //! first entry's `resv` field doubles as the shared tail (see
 //! [`BufRingEntry::tail`]). We publish provided buffers by writing the entry

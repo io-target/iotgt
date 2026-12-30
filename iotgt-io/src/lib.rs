@@ -22,6 +22,35 @@
 //! the caller to keep the memory valid until the op completes or the
 //! reactor is drained — see the per-function safety docs.
 //!
+//! # Without a reactor
+//!
+//! Most functions need a live [`QueueRuntime`] on the calling thread. Without
+//! one, [`register_fixed_buffer`] and [`fixed_file_index`] fail with
+//! [`RegisterError::NoReactor`], the others with a [`std::io::Error`], and
+//! [`fixed_buffers_free`] is 0.
+//!
+//! # Stability
+//!
+//! From 0.1.0 on, this crate follows Cargo's rules for semantic versions, with
+//! these exceptions, which may change in any release:
+//!
+//! - what needs the feature `unstable`: `request`, `ops::submit`, and the
+//!   protocol of a multishot receive (`ops::recv_multi`, `bufring::RecvChunk`
+//!   and the methods of [`bufring::BufRing`] that go with them);
+//! - what needs the feature `test-helpers`;
+//! - the compio driver, `--cfg iotgt_compio`.
+//!
+//! The crate `iotgt` turns `unstable` on, so a crate that depends on `iotgt`
+//! sees those items too. That is no promise.
+//!
+//! The stable half of [`bufring::BufRing`] makes a ring, lends its buffers and
+//! takes them back. It serves the user of a reader such as `iotgt`'s
+//! `StreamReader`. Receiving into a ring is unstable.
+//!
+//! `libc` 0.2 and Tokio 1 are public dependencies: signatures name `libc`
+//! types, and tasks run on Tokio. A release that needs a newer Rust or Linux
+//! is a minor one.
+//!
 //! See `docs/architecture.md` ("Reactor") for the full design.
 
 pub mod bufring;

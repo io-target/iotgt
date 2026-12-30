@@ -51,7 +51,8 @@ impl FixedBuffer {
         })
     }
 
-    /// The fixed-buffer table index, for `READV_FIXED`/`WRITEV_FIXED`.
+    /// The fixed-buffer table index, for `READV_FIXED`/`WRITEV_FIXED`. A plain
+    /// `u16`, as the kernel takes it, and it stays one.
     pub fn index(&self) -> u16 {
         self.idx
     }
