@@ -58,10 +58,7 @@ use sqe::ToSqe as Lower;
 pub use common::{Features, ReactorStats, RingConfig};
 pub use cqe::Completion;
 pub use file::BackendFile;
-pub use fixed::FixedBuffer;
-#[cfg(feature = "harness")]
-pub(crate) use fixed::fixed_buffers_free;
-pub(crate) use fixed::register_fixed_buffer;
+pub use fixed::{FixedBuffer, fixed_buffers_free, register_fixed_buffer};
 pub use probe::probe;
 pub use reactor::Reactor;
 pub use register_error::RegisterError;
@@ -70,16 +67,14 @@ pub use runtime::QueueRuntime;
 /// Lifetime ring counters of the current thread's reactor.
 ///
 /// Errors if the thread has no live [`QueueRuntime`].
-#[cfg(feature = "harness")]
-pub(crate) fn reactor_stats() -> std::io::Result<ReactorStats> {
+pub fn reactor_stats() -> std::io::Result<ReactorStats> {
     Ok(reactor::Reactor::current()?.stats())
 }
 
 /// Zero the current thread's ring counters (the stats-clear path).
 ///
 /// Errors if the thread has no live [`QueueRuntime`].
-#[cfg(feature = "harness")]
-pub(crate) fn reset_reactor_stats() -> std::io::Result<()> {
+pub fn reset_reactor_stats() -> std::io::Result<()> {
     reactor::Reactor::current()?.reset_stats();
     Ok(())
 }
@@ -118,13 +113,13 @@ pub fn remove_park_probe(id: u64) {
 /// As with [`register_fixed_buffer`], the returned index is valid only on the
 /// reactor that minted it (the calling thread's); reactor handles are `!Send`,
 /// so an index can never reach another thread's ring.
-pub(crate) fn fixed_file_index(file: &BackendFile) -> Result<u16, RegisterError> {
+pub fn fixed_file_index(file: &BackendFile) -> Result<u16, RegisterError> {
     reactor::Reactor::current()
         .map_err(|_| RegisterError::NoReactor)?
         .fixed_file_index(file)
 }
 
-#[cfg(all(test, feature = "harness"))]
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 

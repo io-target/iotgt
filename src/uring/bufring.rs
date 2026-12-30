@@ -10,8 +10,8 @@
 //!
 //! That recv protocol (arming, the per-buffer consume offset, handing
 //! buffers back) belongs to [`StreamReader`](crate::stream::StreamReader),
-//! the ring's one reader, and is crate-private: the reader turns the offset
-//! into slices, so no other code may move it. A transport creates the ring
+//! the ring's one reader. The reader turns the offset into slices, so the
+//! calls that move it are `unsafe`. A transport creates the ring
 //! ([`BufRing::for_connection`]), passes it to
 //! [`StreamReader::new_ring`](crate::stream::StreamReader::new_ring),
 //! and may [`borrow`](BufRing::borrow) a buffer to write from it in place.
@@ -78,7 +78,7 @@ impl Drop for AlignedMem {
 /// One received chunk: which ring buffer the kernel filled, how many
 /// bytes, and whether the multishot is still armed.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RecvChunk {
+pub struct RecvChunk {
     /// Buffer id (index into the ring's data arena).
     pub bid: u16,
     /// Bytes received into the buffer.
@@ -257,7 +257,7 @@ impl BufRing {
     }
 
     /// The buffer group id to pass to `recv_multi`.
-    pub(crate) fn bgid(&self) -> u16 {
+    pub fn bgid(&self) -> u16 {
         self.bgid
     }
 
@@ -350,7 +350,7 @@ impl BufRing {
 
     /// Current provide generation (bumped on every re-provide); snapshot at
     /// recv-arm time and pass to [`wait_for_provide`](Self::wait_for_provide).
-    pub(crate) fn provide_gen(&self) -> u64 {
+    pub fn provide_gen(&self) -> u64 {
         self.provide_gen.get()
     }
 
@@ -370,7 +370,10 @@ impl BufRing {
     /// a further provide that never comes (every buffer is already back),
     /// deadlocking recv. Comparing against the arm-time snapshot detects those
     /// re-provides and re-arms instead.
-    pub(crate) async fn wait_for_provide(&self, since: u64) {
+    ///
+    /// A ring has one consumer, so only one task may wait here: a second one
+    /// takes the place of the first, which is then not woken.
+    pub async fn wait_for_provide(&self, since: u64) {
         std::future::poll_fn(|cx| {
             if self.provide_gen.get() != since {
                 std::task::Poll::Ready(())
@@ -419,13 +422,26 @@ impl BufRing {
     /// ring). A recv CQE for `bid` carrying `len` bytes places that data at
     /// `buf(bid) + recv_off(bid)`; after consuming it the reader calls
     /// [`recv_advance`](Self::recv_advance).
-    pub(crate) fn recv_off(&self, bid: u16) -> usize {
+    pub fn recv_off(&self, bid: u16) -> usize {
         self.recv_off[(bid & BUF_MASK) as usize].get()
     }
 
     /// Advance buffer `bid`'s running consume offset by `len` after a recv CQE
     /// that did NOT fully consume the buffer (`IORING_CQE_F_BUF_MORE` set).
-    pub(crate) fn recv_advance(&self, bid: u16, len: usize) {
+    ///
+    /// # Safety
+    ///
+    /// `len` must be the byte count of a [`RecvChunk`] for `bid` that
+    /// [`recv_multi`](crate::uring::ops::recv_multi) reported on this ring with
+    /// `buf_more` set, and each chunk may be counted only once, before the next
+    /// chunk is taken from a recv on this ring: that one may end the buffer,
+    /// and [`recv_done`](Self::recv_done) sets the offset back to 0. For the
+    /// same reason, take all chunks of one `RecvMultiOp`, or drop it, before
+    /// the next one is armed on this ring. The
+    /// reader takes the bytes at [`recv_off`](Self::recv_off) for received
+    /// ones: a wrong offset makes it read memory outside the buffer, or bytes
+    /// that the kernel still writes.
+    pub unsafe fn recv_advance(&self, bid: u16, len: usize) {
         let i = (bid & BUF_MASK) as usize;
         self.recv_off[i].set(self.recv_off[i].get() + len);
     }
@@ -433,7 +449,17 @@ impl BufRing {
     /// The recv loop finished reading buffer `bid`. Returns the buffer to the
     /// kernel immediately if no writes are currently borrowing it; otherwise
     /// defers until all borrows are released.
-    pub(crate) fn recv_done(&self, bid: u16) {
+    ///
+    /// # Safety
+    ///
+    /// The kernel must be done with the buffer: call this once for each
+    /// [`RecvChunk`] for `bid` that [`recv_multi`](crate::uring::ops::recv_multi)
+    /// reported on this ring with `buf_more` clear, or on a ring that no recv
+    /// ever draws from. From then on nothing may
+    /// read what the buffer held, except under a [`borrow`](Self::borrow).
+    /// Otherwise the kernel holds the buffer twice, or refills it, and
+    /// overwrites bytes that safe code still reads.
+    pub unsafe fn recv_done(&self, bid: u16) {
         let i = (bid & BUF_MASK) as usize;
         if self.pending[i].get() == 0 {
             self.kernel_provide(bid);
@@ -552,15 +578,21 @@ mod tests {
             let got =
                 unsafe { std::slice::from_raw_parts(ring.buf(chunk.bid), chunk.len as usize) };
             assert_eq!(got, b"hello buf_ring");
-            ring.recv_done(chunk.bid); // recycle
+            assert!(chunk.buf_more, "14 bytes do not fill a buffer");
+            // SAFETY: the chunk above, counted once, before the next is taken.
+            unsafe { ring.recv_advance(chunk.bid, chunk.len as usize) };
 
-            // A second message lands in another (or the recycled) buffer.
+            // A second message lands behind the first one.
             send_all(&b, b"again");
             let chunk2 = op.next().await.unwrap().unwrap();
             assert_eq!(chunk2.len, 5);
-            // SAFETY: the kernel filled `chunk2.len` bytes of buffer `bid`.
-            let got2 =
-                unsafe { std::slice::from_raw_parts(ring.buf(chunk2.bid), chunk2.len as usize) };
+            assert_eq!(chunk2.bid, chunk.bid);
+            // SAFETY: the kernel filled `chunk2.len` bytes of buffer `bid`,
+            // from its running offset on.
+            let got2 = unsafe {
+                let at = ring.buf(chunk2.bid).add(ring.recv_off(chunk2.bid));
+                std::slice::from_raw_parts(at, chunk2.len as usize)
+            };
             assert_eq!(got2, b"again");
         });
     }
@@ -611,7 +643,9 @@ mod tests {
             // is still queued and arrives first — drain until "rearmed" (a
             // full-size payload whose last byte tags it).
             for bid in held {
-                ring.recv_done(bid);
+                // SAFETY: the one call for its chunk, which had `buf_more`
+                // clear. Nothing reads the buffer.
+                unsafe { ring.recv_done(bid) };
             }
             let mut rearmed = full.clone();
             *rearmed.last_mut().unwrap() = 0x42;
@@ -623,7 +657,9 @@ mod tests {
                 let got =
                     unsafe { std::slice::from_raw_parts(ring.buf(chunk.bid), chunk.len as usize) };
                 let is_rearmed = got.last() == Some(&0x42);
-                ring.recv_done(chunk.bid); // recycle so the group never re-drains
+                assert!(!chunk.buf_more, "a buffer-filling datagram retires it");
+                // SAFETY: the one call for this chunk; `got` is not used again.
+                unsafe { ring.recv_done(chunk.bid) }; // recycle so the group never re-drains
                 if is_rearmed {
                     break;
                 }
@@ -676,7 +712,9 @@ mod tests {
             // Two writes borrow buffer 0; recv finishes it.
             ring.borrow(0);
             ring.borrow(0);
-            ring.recv_done(0); // recv done, but 2 borrows pending
+            // SAFETY: no recv ever draws from this ring, so the kernel uses no
+            // buffer of it, and nothing reads this one.
+            unsafe { ring.recv_done(0) }; // recv done, but 2 borrows pending
             assert_eq!(
                 ring.kernel_provided_count(0),
                 0,
@@ -717,7 +755,9 @@ mod tests {
             // While it runs ahead, a borrowed buffer is recv-done'd then
             // released — i.e. it cycles back to the kernel (one provide, gen++).
             ring.borrow(0);
-            ring.recv_done(0); // deferred (borrow held): no provide yet
+            // SAFETY: no recv ever draws from this ring, so the kernel uses no
+            // buffer of it, and nothing reads this one.
+            unsafe { ring.recv_done(0) }; // deferred (borrow held): no provide yet
             // SAFETY: gives up the borrow above; nothing uses the buffer.
             unsafe { ring.release(0) }; // last borrow drops -> kernel_provide, gen++
 
@@ -748,7 +788,9 @@ mod tests {
         let rt = QueueRuntime::new(RingConfig::default()).unwrap();
         rt.block_on(async {
             let ring = BufRing::new(13, 256 * 1024).unwrap();
-            ring.recv_done(1);
+            // SAFETY: no recv ever draws from this ring, so the kernel uses no
+            // buffer of it, and nothing reads this one.
+            unsafe { ring.recv_done(1) };
             assert_eq!(ring.kernel_provided_count(1), 1);
         });
     }

@@ -85,7 +85,7 @@ impl Drop for FixedBuffer {
 /// dropped (and forever if the guard is [`FixedBuffer::leak`]ed), because the
 /// kernel may DMA into it. All ops naming the index must have drained
 /// before the guard is dropped.
-pub(crate) unsafe fn register_fixed_buffer(
+pub unsafe fn register_fixed_buffer(
     ptr: *const u8,
     len: usize,
 ) -> Result<FixedBuffer, RegisterError> {
@@ -96,8 +96,7 @@ pub(crate) unsafe fn register_fixed_buffer(
 
 /// Free slots left in the current thread's fixed-buffer table; 0 with no
 /// reactor or no table.
-#[cfg(feature = "harness")]
-pub(crate) fn fixed_buffers_free() -> usize {
+pub fn fixed_buffers_free() -> usize {
     Reactor::current().map_or(0, |r| r.fixed_buffers_free())
 }
 

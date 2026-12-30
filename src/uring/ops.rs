@@ -87,7 +87,7 @@ impl SharedFd {
 
     /// Share an fd that other threads also hold. Each op's clone is an
     /// atomic increment, so this is for control-path fds only.
-    pub(crate) fn from_arc(fd: Arc<OwnedFd>) -> SharedFd {
+    pub fn from_arc(fd: Arc<OwnedFd>) -> SharedFd {
         SharedFd(FdOwner::Shared(fd))
     }
 }
@@ -605,7 +605,7 @@ pub unsafe fn recvmsg_raw(fd: &SharedFd, msg: *mut libc::msghdr) -> io::Result<R
 /// Stream of received chunks from a multishot recv backed by a
 /// provided-buffer ring ([`crate::uring::bufring::BufRing`]).
 #[derive(Debug)]
-pub(crate) struct RecvMultiOp {
+pub struct RecvMultiOp {
     op: MultiOp,
 }
 
@@ -614,7 +614,7 @@ impl RecvMultiOp {
     /// multishot has fully ended; `Some(Err(ENOBUFS))` when the buffer
     /// group ran dry — in both terminal cases the caller replenishes
     /// buffers and re-arms with a fresh [`recv_multi`].
-    pub(crate) async fn next(&mut self) -> Option<io::Result<crate::uring::bufring::RecvChunk>> {
+    pub async fn next(&mut self) -> Option<io::Result<crate::uring::bufring::RecvChunk>> {
         let result = std::future::poll_fn(|cx| self.op.poll_next(cx)).await?;
         let more = result.more();
         match result.io() {
@@ -635,7 +635,11 @@ impl RecvMultiOp {
 
 /// Multishot recv drawing buffers from the `bgid` provided-buffer ring.
 /// One SQE; a CQE per received chunk until the group drains or EOF.
-pub(crate) fn recv_multi(fd: &SharedFd, bgid: u16) -> io::Result<RecvMultiOp> {
+///
+/// A ring has one consumer: do not call this for the ring of a reader, such as
+/// the `StreamReader` of the crate `iotgt`. The reader would not count the
+/// chunks taken here, and return wrong bytes.
+pub fn recv_multi(fd: &SharedFd, bgid: u16) -> io::Result<RecvMultiOp> {
     let op = MultiOp::submit_classed(
         Some(fd),
         &request::RecvMulti {
