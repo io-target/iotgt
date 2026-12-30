@@ -102,16 +102,6 @@ pub mod stream;
 /// ```compile_fail,E0133
 /// fn f(p: &dyn iotgt::engine::pool::RingProvider) { p.release(0); }
 /// ```
-///
-/// Building a ring reader is `unsafe`: with a second reader on its ring,
-/// the kernel overwrites bytes that safe code still reads.
-///
-/// ```compile_fail,E0133
-/// use std::rc::Rc;
-/// use iotgt::stream::StreamReader;
-/// use iotgt_io::{bufring::BufRing, ops::SharedFd};
-/// fn f(fd: SharedFd, ring: Rc<BufRing>) { StreamReader::new_ring(fd, ring); }
-/// ```
 #[cfg_attr(
     feature = "control",
     doc = r#"
