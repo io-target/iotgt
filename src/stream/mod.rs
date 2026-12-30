@@ -16,8 +16,8 @@
 //! its slot tag is released ([`Staged`]). The transport passes that as a
 //! closure; the harness never inspects `W`.
 //!
-//! Sits above `engine` (slot engine) and `uring` (reactor) in the module
-//! DAG, keeping both leaves free of each other — see the module map in
+//! Sits above `engine` (slot engine) and the crate `iotgt_io` (reactor),
+//! keeping both free of each other — see the module map in
 //! `docs/architecture.md` §3.
 
 use std::collections::VecDeque;
@@ -26,8 +26,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use crate::engine::slotq::{SendList, SlotArray};
-use crate::uring::ops::{self, SharedFd};
-use crate::uring::sendbatch::GatherBatch;
+use iotgt_io::ops::{self, SharedFd};
+use iotgt_io::sendbatch::GatherBatch;
 
 mod reader;
 pub use reader::StreamReader;

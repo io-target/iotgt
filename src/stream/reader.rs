@@ -31,12 +31,12 @@
 //! [`SharedFd`] clone of the socket, and each recv it issues keeps its own
 //! until its terminal CQE, so the socket closes only after the reader and
 //! every op it left in flight are gone. Sits in `stream` beside
-//! [`StreamSender`](crate::stream::StreamSender), above `uring`.
+//! [`StreamSender`](crate::stream::StreamSender), above the crate `iotgt_io`.
 
 use std::rc::Rc;
 
-use crate::uring::bufring::BufRing;
-use crate::uring::ops::{self, RecvMultiOp, SharedFd};
+use iotgt_io::bufring::BufRing;
+use iotgt_io::ops::{self, RecvMultiOp, SharedFd};
 
 /// Classic scratch-buffer backing.
 struct ClassicMode {
@@ -370,8 +370,8 @@ mod tests {
     use std::os::fd::AsRawFd;
     use std::rc::Rc;
 
-    use crate::uring::bufring::BufRing;
-    use crate::uring::{QueueRuntime, RingConfig};
+    use iotgt_io::bufring::BufRing;
+    use iotgt_io::{QueueRuntime, RingConfig};
 
     use super::{SharedFd, StreamReader};
 
@@ -413,7 +413,7 @@ mod tests {
     /// the drain path.
     #[test]
     fn ring_drain_calls_recv_done_not_provide() {
-        if !crate::uring::probe().unwrap().buf_ring {
+        if !iotgt_io::probe().unwrap().buf_ring {
             eprintln!("no provided-buffer ring; skipping");
             return;
         }
@@ -515,7 +515,7 @@ mod tests {
     /// reassembled streams byte for byte.
     #[test]
     fn ring_matches_classic_byte_stream() {
-        if !crate::uring::probe().unwrap().buf_ring {
+        if !iotgt_io::probe().unwrap().buf_ring {
             eprintln!("no provided-buffer ring; skipping");
             return;
         }
