@@ -77,6 +77,7 @@ impl Drop for AlignedMem {
 /// One received chunk: which ring buffer the kernel filled, how many
 /// bytes, and whether the multishot is still armed.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct RecvChunk {
     /// Buffer id (index into the ring's data arena).
     pub bid: u16,
@@ -98,7 +99,7 @@ pub struct BufRing {
     bgid: u16,
     /// Whether `bgid` came from the thread-local [`alloc_bgid`] pool and must
     /// be returned to it on drop. Connection rings own their id; test rings
-    /// built with an explicit `bgid` via [`BufRing::new`] do not.
+    /// built with an explicit `bgid` via `BufRing::new` do not.
     bgid_owned: bool,
     /// Entry array (`NBUFS × size_of::<BufRingEntry>()`), page-aligned.
     ring: AlignedMem,
@@ -151,8 +152,7 @@ impl BufRing {
     /// explicit group id `bgid`, using exactly 2 buffers of `ring_bytes / 2`
     /// each (page-rounded down, minimum 1 page). All buffers are provided to
     /// the kernel up front. The `bgid` is caller-chosen and not freed to the
-    /// thread-local pool on drop — for tests and callers that manage ids
-    /// themselves. Fixed-buffer registration is best-effort here (`buf_index`
+    /// thread-local pool on drop — for tests. Fixed-buffer registration is best-effort here (`buf_index`
     /// entries may be `None`); production connections use
     /// [`for_connection`](Self::for_connection), which requires it.
     ///
@@ -161,6 +161,9 @@ impl BufRing {
     /// `InvalidInput` when `ring_bytes` is 8 GiB or more: the size of a buffer
     /// must fit `u32`. Also fails without a reactor on this thread, or when the
     /// kernel can't register the buf_ring.
+    ///
+    /// Only with `feature = "test-helpers"`. Never use in production.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn new(bgid: u16, ring_bytes: usize) -> io::Result<Rc<BufRing>> {
         Self::build(bgid, false, false, ring_bytes)
     }
@@ -168,11 +171,14 @@ impl BufRing {
     /// Create a ring for a single connection, allocating its own `bgid` from
     /// the thread-local pool.
     ///
+    /// It returns an `Rc`, as the connection's reader and each write that
+    /// borrows a buffer share the ring.
+    ///
     /// # Errors
     ///
     /// The caller falls back to the classic recv path. Fails when the bgid
-    /// pool is exhausted, `ring_bytes` is 8 GiB or more (see
-    /// [`new`](Self::new)), a sub-buffer can't be registered as a fixed
+    /// pool is exhausted, `ring_bytes` is 8 GiB or more (the size of a
+    /// buffer must fit `u32`), a sub-buffer can't be registered as a fixed
     /// buffer (the inner error is then the
     /// [`RegisterError`](crate::RegisterError)), or the kernel can't
     /// register the buf_ring. Any partial setup is fully unwound first
@@ -569,7 +575,8 @@ mod tests {
             send_all(&b, b"hello buf_ring");
 
             let a = ops::SharedFd::new(a);
-            let mut op = ops::recv_multi(&a, ring.bgid()).unwrap();
+            // SAFETY: this test is the ring's only consumer.
+            let mut op = unsafe { ops::recv_multi(&a, ring.bgid()) }.unwrap();
             let chunk = op.next().await.unwrap().unwrap();
             assert_eq!(chunk.len, 14);
             assert!(chunk.more, "multishot should stay armed");
@@ -614,7 +621,8 @@ mod tests {
             let full = vec![0xCDu8; ring.buf_size() as usize];
 
             let a = ops::SharedFd::new(a);
-            let mut op = ops::recv_multi(&a, ring.bgid()).unwrap();
+            // SAFETY: this test is the ring's only consumer.
+            let mut op = unsafe { ops::recv_multi(&a, ring.bgid()) }.unwrap();
             // Consume one buffer per datagram without recycling, draining
             // the group exactly.
             let mut held = Vec::new();
@@ -649,7 +657,8 @@ mod tests {
             let mut rearmed = full.clone();
             *rearmed.last_mut().unwrap() = 0x42;
             send_all(&b, &rearmed);
-            let mut op2 = ops::recv_multi(&a, ring.bgid()).unwrap();
+            // SAFETY: this test is the ring's only consumer.
+            let mut op2 = unsafe { ops::recv_multi(&a, ring.bgid()) }.unwrap();
             loop {
                 let chunk = op2.next().await.unwrap().unwrap();
                 // SAFETY: the kernel filled `chunk.len` bytes of buffer `bid`.
@@ -674,7 +683,8 @@ mod tests {
         rt.block_on(async move {
             let ring = BufRing::new(5, 256 * 1024).unwrap();
             let a = ops::SharedFd::new(a);
-            let mut op = ops::recv_multi(&a, ring.bgid()).unwrap();
+            // SAFETY: this test is the ring's only consumer.
+            let mut op = unsafe { ops::recv_multi(&a, ring.bgid()) }.unwrap();
             drop(b); // peer closes → EOF
             assert!(op.next().await.is_none(), "EOF ends the stream");
         });
@@ -830,7 +840,7 @@ mod tests {
             // SAFETY: iov base is within registered buffer `idx`; the ring
             // outlives the awaited op.
             let got = unsafe {
-                ops::writev_fixed_at_raw(ops::BackendFd::Raw(fd), iov.as_ptr(), 1, 0, idx, 0)
+                ops::writev_fixed_at_raw(ops::BackendFd::Raw(fd), iov.as_ptr(), 1, 0, 0, idx)
             }
             .unwrap()
             .await

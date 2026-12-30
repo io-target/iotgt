@@ -3,7 +3,7 @@
 use std::os::fd::AsRawFd;
 
 use iotgt_io::ops::SharedFd;
-use iotgt_io::{BackendFile, QueueRuntime, RingConfig, ops};
+use iotgt_io::{BackendFile, QueueRuntime, RingConfig, ops, register_fixed_buffer};
 
 #[test]
 fn write_fsync_read_roundtrip() {
@@ -111,24 +111,23 @@ fn writev_readv_fixed_roundtrip() {
     let fd = file.as_raw_fd();
 
     let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor().clone();
     rt.block_on(async move {
         // One registered buffer holds both the source and the read-back
         // region; the fixed ops reference it by index with iovecs that are
         // sub-ranges of it.
         let mut buf = vec![0u8; 16384];
-        // SAFETY: `buf` is not resized or dropped before the
-        // `unregister_buffer` at the end of this block, and is not read
-        // through a reference while a fixed read is in flight. A failed
-        // assertion unwinds with the slot still registered and no op in
-        // flight (each is awaited to completion); tolerated in a test.
-        let idx = match unsafe { reactor.register_buffer(buf.as_ptr(), buf.len()) } {
-            Ok(idx) => idx,
+        // SAFETY: `buf` is declared before the guard, so dropped after it, and
+        // is not resized, nor read through a reference while a fixed read is
+        // in flight. Each op is awaited to completion.
+        let fixed = match unsafe { register_fixed_buffer(buf.as_mut_ptr(), buf.len()) } {
+            Ok(fixed) => fixed,
             Err(e) => {
                 eprintln!("skip: {e}");
                 return;
             }
         };
+
+        let idx = fixed.index();
 
         // Source: [0x11 ×4096][0x22 ×2048] at the front of the registered buf.
         buf[..4096].fill(0x11);
@@ -149,7 +148,7 @@ fn writev_readv_fixed_roundtrip() {
         // SAFETY: iov bases lie within registered buffer `idx`; buf outlives
         // the awaited op.
         let n = unsafe {
-            ops::writev_fixed_at_raw(ops::BackendFd::Raw(fd), wiov.as_ptr(), 2, 0, idx, 0)
+            ops::writev_fixed_at_raw(ops::BackendFd::Raw(fd), wiov.as_ptr(), 2, 0, 0, idx)
         }
         .unwrap()
         .await
@@ -169,7 +168,7 @@ fn writev_readv_fixed_roundtrip() {
         ];
         // SAFETY: as the write; the read-back region is within buffer `idx`.
         let n = unsafe {
-            ops::readv_fixed_at_raw(ops::BackendFd::Raw(fd), riov.as_ptr(), 2, 0, idx, 0)
+            ops::readv_fixed_at_raw(ops::BackendFd::Raw(fd), riov.as_ptr(), 2, 0, 0, idx)
         }
         .unwrap()
         .await
@@ -180,8 +179,6 @@ fn writev_readv_fixed_roundtrip() {
             buf[12288..14336].iter().all(|&x| x == 0x22),
             "second segment"
         );
-
-        reactor.unregister_buffer(idx);
     });
 }
 
@@ -348,23 +345,6 @@ fn block_discard_on_regular_file_is_rejected() {
             "unexpected errno: {err}"
         );
     });
-}
-
-/// A stray `unregister_buffer` (out of range, or an index that is already
-/// free) must not reach the free list: in release builds it is ignored, in
-/// debug builds it trips the assertion.
-#[test]
-fn stray_unregister_is_rejected() {
-    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor().clone();
-    let before = reactor.fixed_buffers_free();
-    for idx in [u16::MAX, 0] {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            reactor.unregister_buffer(idx);
-        }));
-        assert_eq!(r.is_err(), cfg!(debug_assertions), "idx {idx}");
-    }
-    assert_eq!(reactor.fixed_buffers_free(), before);
 }
 
 /// An op whose future and file are dropped while its SQE is still queued

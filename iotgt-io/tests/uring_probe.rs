@@ -1,11 +1,11 @@
-//! The running kernel must support everything phase 1 relies on.
+//! The running kernel must support everything the data path relies on.
 
 #[test]
-fn kernel_supports_phase1_features() {
+fn kernel_supports_the_data_path() {
     let features = iotgt_io::probe().expect("io_uring probe failed");
     eprintln!("io_uring features: {features:?}");
     assert!(
-        features.phase1_ok(),
+        features.data_path_ok(),
         "kernel lacks required io_uring features: {features:?}"
     );
 }

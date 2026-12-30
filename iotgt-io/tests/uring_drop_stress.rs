@@ -19,22 +19,22 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use iotgt_io::ops::SharedFd;
-use iotgt_io::{QueueRuntime, Reactor, RingConfig, ops};
+use iotgt_io::{QueueRuntime, RingConfig, ops};
 
 const OPS: usize = 1000;
 
 /// What a test saw of its ops, as the events of `Reactor.model/ReactorTrace.tla`.
 struct Recorder {
-    reactor: Rc<Reactor>,
+    rt: Rc<QueueRuntime>,
     sq_entries: u32,
     ops: Cell<usize>,
     events: RefCell<Vec<String>>,
 }
 
 impl Recorder {
-    fn new(rt: &QueueRuntime, config: RingConfig) -> Rc<Recorder> {
+    fn new(rt: &Rc<QueueRuntime>, config: RingConfig) -> Rc<Recorder> {
         Rc::new(Recorder {
-            reactor: rt.reactor().clone(),
+            rt: Rc::clone(rt),
             sq_entries: config.sq_entries,
             ops: Cell::new(0),
             events: RefCell::default(),
@@ -43,10 +43,10 @@ impl Recorder {
 
     /// Add an event, with the reactor's counters after it.
     fn event(&self, name: &str, fields: &str) {
-        let stats = self.reactor.stats();
+        let stats = self.rt.reactor().stats();
         self.events.borrow_mut().push(format!(
             "[e |-> \"{name}\", {fields}pending |-> {}, sqes |-> {}, cqes |-> {}, parks |-> {}]",
-            self.reactor.pending_ops(),
+            self.rt.reactor().pending_ops(),
             stats.sqes,
             stats.cqes,
             stats.parks,
@@ -143,7 +143,7 @@ impl<T: Debug> Drop for Recorded<T> {
 /// Park until the reactor has no entry left, for at most about a second.
 async fn wait_reclaimed(rec: &Rc<Recorder>) {
     for _ in 0..500 {
-        if rec.reactor.pending_ops() == 0 {
+        if rec.rt.reactor().pending_ops() == 0 {
             break;
         }
         let sleep = ops::sleep(Duration::from_millis(2)).unwrap();
@@ -168,12 +168,11 @@ fn drop_all(count: usize, sq_entries: u32) -> Rc<Recorder> {
     // Sockets with no incoming data: every recv parks in the kernel until
     // cancelled.
     let (a, _b) = UnixStream::pair().unwrap();
-    let config = RingConfig {
-        sq_entries,
-        cq_entries: 4096,
-    };
-    let rt = QueueRuntime::new(config).unwrap();
-    let reactor = rt.reactor().clone();
+    let mut config = RingConfig::default();
+    config.sq_entries = sq_entries;
+    config.cq_entries = 4096;
+    let rt = Rc::new(QueueRuntime::new(config).unwrap());
+    let reactor = rt.reactor();
     let recorder = Recorder::new(&rt, config);
     let rec = recorder.clone();
 
@@ -219,8 +218,8 @@ fn drop_completed_but_unconsumed_op() {
     // An op whose CQE arrived but whose future was dropped before polling
     // the result must also be reclaimed.
     let (a, b) = UnixStream::pair().unwrap();
-    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor().clone();
+    let rt = Rc::new(QueueRuntime::new(RingConfig::default()).unwrap());
+    let reactor = rt.reactor();
     let recorder = Recorder::new(&rt, RingConfig::default());
     let rec = recorder.clone();
 
@@ -247,8 +246,8 @@ fn drop_completed_but_unconsumed_op() {
 #[test]
 fn dropped_multishot_op_drains() {
     let (a, mut b) = UnixStream::pair().unwrap();
-    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor().clone();
+    let rt = Rc::new(QueueRuntime::new(RingConfig::default()).unwrap());
+    let reactor = rt.reactor();
     let recorder = Recorder::new(&rt, RingConfig::default());
     let rec = recorder.clone();
 
@@ -275,8 +274,8 @@ fn dropped_multishot_op_drains() {
 fn dropped_multishot_op_outlives_its_first_cqe() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let _host = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor().clone();
+    let rt = Rc::new(QueueRuntime::new(RingConfig::default()).unwrap());
+    let reactor = rt.reactor();
     let recorder = Recorder::new(&rt, RingConfig::default());
     let rec = recorder.clone();
 
@@ -303,14 +302,14 @@ fn assert_clients_closed<const N: usize>(drop_accept: impl AsyncFnOnce(&SharedFd
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let clients: [TcpStream; N] = std::array::from_fn(|_| TcpStream::connect(addr).unwrap());
-    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
+    let rt = Rc::new(QueueRuntime::new(RingConfig::default()).unwrap());
     let rec = Recorder::new(&rt, RingConfig::default());
 
     rt.block_on(async move {
         let fd = SharedFd::new(listener);
         drop_accept(&fd).await;
         wait_reclaimed(&rec).await;
-        assert_eq!(rec.reactor.pending_ops(), 0, "leaked accept op entry");
+        assert_eq!(rec.rt.reactor().pending_ops(), 0, "leaked accept op entry");
 
         // The listener is still open, so only a close of the accepted
         // connection ends the client's read.
@@ -382,8 +381,8 @@ fn file_id(fd: RawFd) -> Option<(u64, u64)> {
 #[test]
 fn orphaned_op_keeps_its_fd_open() {
     let (a, _b) = UnixStream::pair().unwrap();
-    let rt = QueueRuntime::new(RingConfig::default()).unwrap();
-    let reactor = rt.reactor().clone();
+    let rt = Rc::new(QueueRuntime::new(RingConfig::default()).unwrap());
+    let reactor = rt.reactor();
     let recorder = Recorder::new(&rt, RingConfig::default());
     let rec = recorder.clone();
 

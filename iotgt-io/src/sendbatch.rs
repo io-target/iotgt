@@ -6,7 +6,7 @@
 //! next).
 
 /// Kernel cap on `msg_iovlen`.
-pub const UIO_MAXIOV: usize = libc::UIO_MAXIOV as usize;
+const UIO_MAXIOV: usize = libc::UIO_MAXIOV as usize;
 
 /// One batch's gather state. All memory is preallocated at
 /// construction; `reset()` recycles everything.
@@ -56,7 +56,7 @@ impl std::fmt::Debug for GatherBatch {
 
 impl GatherBatch {
     /// Preallocate `arena_bytes` (≥ 4 KiB) of header arena and up to
-    /// `iov_cap` iovec entries (clamped to [`UIO_MAXIOV`]).
+    /// `iov_cap` iovec entries (clamped to the kernel's `UIO_MAXIOV`, 1024).
     pub fn new(arena_bytes: usize, iov_cap: usize) -> GatherBatch {
         let mut owner = vec![0u8; arena_bytes.max(4096)].into_boxed_slice();
         let arena_ptr = owner.as_mut_ptr();
@@ -259,6 +259,9 @@ impl GatherBatch {
     /// kernel would put on the wire. Read-only; for linearization and
     /// merge assertions in a transport's send-path tests (the fields
     /// are otherwise private to this module).
+    ///
+    /// Only with `feature = "test-helpers"`. Never use in production.
+    #[cfg(feature = "test-helpers")]
     pub fn iovs(&self) -> &[libc::iovec] {
         &self.iovs
     }

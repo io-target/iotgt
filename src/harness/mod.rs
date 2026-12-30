@@ -1122,7 +1122,7 @@ async fn control_loop<T: Transport>(
 /// the target could not bind or be set up.
 pub fn spawn<T: Transport>(config: TargetConfig<T::Config>) -> io::Result<SocketAddr> {
     // The pool starts only on the first connection: refuse here, not then.
-    if !iotgt_io::probe()?.phase1_ok() {
+    if !iotgt_io::probe()?.data_path_ok() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "kernel lacks required io_uring features: upgrade to Linux 6.15 or later",
