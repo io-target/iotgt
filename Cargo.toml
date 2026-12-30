@@ -1,26 +1,13 @@
-[workspace]
-members = ["iotgt-io"]
-# So that a plain `cargo test` covers both crates.
-default-members = [".", "iotgt-io"]
-
-[workspace.package]
+[package]
+name = "iotgt"
+description = "Protocol-neutral storage-target engine on io_uring: per-tag task queues, buffer pool, reactor, queue-thread harness"
 version = "0.1.0"
+publish = true
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/io-target/iotgt"
 authors = ["Ming Lei <tom.leiming@gmail.com>"]
-
-[package]
-name = "iotgt"
-description = "Protocol-neutral storage-target engine on io_uring: per-tag task queues, buffer pool, reactor, queue-thread harness"
-version.workspace = true
-publish = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-authors.workspace = true
 keywords = ["io-uring", "storage", "target", "block", "async"]
 categories = ["network-programming", "asynchronous", "os::linux-apis"]
 readme = "README.md"
@@ -50,13 +37,14 @@ harness = ["control", "dep:core_affinity", "tokio/macros"]
 # listener logs and signals its connections' stop through tokio's `Notify`.
 rdma = ["dep:sideway", "dep:rdma-mummy-sys", "dep:os_socketaddr", "dep:tracing", "tokio/sync"]
 ## Internal counters and scaffolding for integration tests. Never enable in production.
-test-helpers = ["iotgt-io/test-helpers"]
+test-helpers = []
 # Internal: the Verus proofs. Only `scripts/verus.sh` needs it.
 verify = ["dep:vstd"]
 
 [dependencies]
-iotgt-io = { path = "iotgt-io", version = "0.1.0" }
+io-uring = "0.7"
 libc = "0.2"
+slab = "0.4"
 tokio = { version = "1", default-features = false, features = ["rt"] }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
@@ -80,6 +68,13 @@ os_socketaddr = { version = "0.2", optional = true }
 # The library of Verus. Moves together with the release in scripts/verus.env.
 vstd = { version = "=0.0.0-2026-11-29-0413", optional = true }
 
+# The compio driver of `uring`, in place of the io_uring one. A cfg and not a
+# feature, so that `--all-features` and the MSRV stay those of the io_uring
+# driver: compio-buf 0.8.4 builds on Rust 1.98, but not on 1.91.
+[target.'cfg(iotgt_compio)'.dependencies]
+compio-driver = { version = "0.12.8", default-features = false, features = ["polling"] }
+compio-buf = "0.8.4"
+
 [dev-dependencies]
 iotgt = { path = ".", default-features = false, features = ["test-helpers"] }
 tempfile = "3"
@@ -97,10 +92,7 @@ name = "blk_target"
 test = true
 required-features = ["harness"]
 
-[lints]
-workspace = true
-
-[workspace.lints.rust]
+[lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
 # Every public type is printable with {:?} (C-DEBUG).
@@ -108,10 +100,10 @@ missing_debug_implementations = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
 # `pdd_refute`: set by scripts/verus.sh to turn on the proofs that Verus must
 # reject. `verus_only`: set by Verus alone, for the lines on loops and closures
-# in proven functions. `iotgt_compio`: the driver of `iotgt-io`, see there.
+# in proven functions. `iotgt_compio`: the driver of `uring`, see above.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pdd_refute)", "cfg(verus_only)", "cfg(iotgt_compio)"] }
 
-[workspace.lints.clippy]
+[lints.clippy]
 undocumented_unsafe_blocks = "warn"
 cast_possible_truncation = "warn"
 must_use_candidate = "allow"

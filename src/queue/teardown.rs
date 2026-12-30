@@ -217,7 +217,7 @@ impl Sender {
 async fn quiesce(budget: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + budget;
     while !done() && Instant::now() < deadline {
-        let Ok(tick) = iotgt_io::ops::sleep(QUIESCE_TICK) else {
+        let Ok(tick) = crate::uring::ops::sleep(QUIESCE_TICK) else {
             return false;
         };
         let _ = tick.await;

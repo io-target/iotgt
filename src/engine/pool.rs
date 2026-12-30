@@ -54,8 +54,8 @@ pub struct Seg {
 }
 
 /// A provider of recv-ring sub-buffers, implemented outside the engine (in
-/// the transport, which owns the `iotgt_io` ring) so `engine` keeps its
-/// no-`iotgt_io`-dependency invariant. A ring-backed [`SlotData`] holds an
+/// the transport, which owns the `uring` ring) so `engine` keeps its
+/// no-`uring`-dependency invariant. A ring-backed [`SlotData`] holds an
 /// `Rc<dyn RingProvider>` (a refcount clone of one long-lived handle — no
 /// per-write allocation) and returns the borrowed sub-buffer on drop.
 pub trait RingProvider {

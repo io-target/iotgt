@@ -22,7 +22,7 @@ use std::sync::Arc;
 use iotgt::backend::{AnyBackend, MemoryBackend};
 use iotgt::engine::backend::{Backend, BackendError, LbaRange, Topology};
 use iotgt::engine::pool::Seg;
-use iotgt_io::{QueueRuntime, RingConfig};
+use iotgt::uring::{QueueRuntime, RingConfig};
 
 const BLOCK_SHIFT: u8 = 9;
 

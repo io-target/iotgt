@@ -7,7 +7,7 @@
 //! installs a `Queue<BlkReq, BlkReply>`, reads requests with a
 //! `StreamReader` (claim a tag, fill the slot, `submit`), executes them on
 //! the slot tasks through the `Backend` trait, and writes replies with
-//! owned-buffer `iotgt_io` sends from the send list, releasing each tag after
+//! owned-buffer `uring` sends from the send list, releasing each tag after
 //! its send completes. Replies carry no tag, so the send loop answers in
 //! request order: the recv loop records each claimed tag in `order`, and a
 //! reply that finishes early waits in `done` until the replies ahead of it
@@ -41,7 +41,7 @@ use iotgt::engine::slotq::{SendList, SlotState, Violation};
 use iotgt::harness::{ConnHandles, CtrlLink, OnCtx, Route, TargetConfig, Transport};
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown};
 use iotgt::stream::StreamReader;
-use iotgt_io::ops::{self, SharedFd};
+use iotgt::uring::ops::{self, SharedFd};
 use tokio::io::AsyncReadExt;
 
 // ---- wire protocol ----------------------------------------------------------
@@ -203,7 +203,7 @@ impl Transport for BlkTransport {
         raw.read_exact(&mut hello).await?;
         let owner = u32::from(raw.peer_addr()?.port());
         // Queue threads run no Tokio IO driver: hand the socket over as a
-        // plain fd, which the queue thread drives through `iotgt_io`.
+        // plain fd, which the queue thread drives through `iotgt::uring`.
         let sock = OwnedFd::from(raw.into_std()?);
         Ok((
             Route::Any,

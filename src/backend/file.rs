@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::engine::backend::{Backend, BackendError, LbaRange, Topology};
 use crate::engine::pool::{MAX_SEGS, Seg};
-use iotgt_io::{BackendFile, ops};
+use crate::uring::{BackendFile, ops};
 
 /// Backing kind, decided by `fstat` at open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,7 +342,7 @@ impl FileBackend {
     /// (the same argument as `rwv`'s buffers). A `Fixed` index is this
     /// thread's registration of that same file, kept while `self.file` lives.
     fn backend_fd(&self) -> ops::BackendFd {
-        match iotgt_io::fixed_file_index(&self.file) {
+        match crate::uring::fixed_file_index(&self.file) {
             Ok(idx) => ops::BackendFd::Fixed(idx),
             Err(_) => ops::BackendFd::Raw(self.file.as_raw_fd()),
         }

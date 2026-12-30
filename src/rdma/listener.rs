@@ -104,7 +104,7 @@ impl<A: CmAdmit> RdmaListener<A> {
                             "rdma-cm bind {listen} not ready (attempt {attempt}): {e:?}"
                         );
                     }
-                    iotgt_io::ops::sleep(std::time::Duration::from_millis(250))?.await?;
+                    crate::uring::ops::sleep(std::time::Duration::from_millis(250))?.await?;
                 }
                 Err(e) => return Err(e),
             }
@@ -224,7 +224,7 @@ mod tests {
     use super::{CmAdmit, RdmaListener, RdmaRaw};
     use crate::rdma::cm::{CmChannel, EventType, Identifier};
     use crate::rdma::verbs::Rdma;
-    use iotgt_io::{QueueRuntime, RingConfig, ops};
+    use crate::uring::{QueueRuntime, RingConfig, ops};
 
     /// Admits a request whose private data starts with [`ADMIT`].
     struct FirstByte;
