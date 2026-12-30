@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use iotgt::backend::FileBackend;
 use iotgt::engine::backend::{Backend, LbaRange};
 use iotgt::engine::buf::AlignedBuf;
-use iotgt::uring::{QueueRuntime, RingConfig, ops};
+use iotgt_io::{QueueRuntime, RingConfig, ops};
 
 const BLK: usize = 4096;
 

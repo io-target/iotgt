@@ -19,7 +19,7 @@ use std::ptr;
 use rdma_mummy_sys::{ibv_ack_cq_events, ibv_cq, ibv_get_cq_event, ibv_req_notify_cq};
 use sideway::ibverbs::completion::{CompletionChannel, CompletionQueue, GenericCompletionQueue};
 
-use crate::uring::ops::SharedFd;
+use iotgt_io::ops::SharedFd;
 
 /// The `poll(2)` `POLLIN` mask, for arming a `poll_add` on a completion channel.
 #[inline]
@@ -32,8 +32,8 @@ pub(in crate::rdma) fn err_hup() -> u32 {
 }
 
 /// A [`SharedFd`] on `channel`'s fd, to poll it with
-/// [`poll_add`](crate::uring::ops::poll_add) or
-/// [`poll_add_multi`](crate::uring::ops::poll_add_multi).
+/// [`poll_add`](iotgt_io::ops::poll_add) or
+/// [`poll_add_multi`](iotgt_io::ops::poll_add_multi).
 ///
 /// It is a `dup(2)` of the channel's fd: the channel closes its own fd when
 /// it is destroyed, while a poll op must keep the fd it names open until its
@@ -113,7 +113,7 @@ pub fn drain_events(channel: &CompletionChannel, cq: &GenericCompletionQueue) ->
 /// multishot poll armed instead.
 pub async fn wait(channel: &CompletionChannel, cq: &GenericCompletionQueue) -> io::Result<()> {
     let fd = channel_fd(channel)?;
-    let revents = crate::uring::ops::poll_add(&fd, pollin())?.await?;
+    let revents = iotgt_io::ops::poll_add(&fd, pollin())?.await?;
     consume(revents, channel, cq)
 }
 
@@ -155,7 +155,7 @@ pub(in crate::rdma) fn consume(
 mod tests {
     use super::*;
     use crate::rdma::verbs::{RcDest, Rdma};
-    use crate::uring::{QueueRuntime, RingConfig, ops};
+    use iotgt_io::{QueueRuntime, RingConfig, ops};
     use sideway::ibverbs::AccessFlags;
     use sideway::ibverbs::completion::WorkCompletionStatus;
     use sideway::ibverbs::queue_pair::{

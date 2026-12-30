@@ -11,8 +11,8 @@ use std::thread;
 use std::time::Duration;
 
 use iotgt::stream::StreamReader;
-use iotgt::uring::ops::SharedFd;
-use iotgt::uring::{QueueRuntime, RingConfig};
+use iotgt_io::ops::SharedFd;
+use iotgt_io::{QueueRuntime, RingConfig};
 
 /// Send `bytes` as one `libc::send` syscall on `fd`.
 fn send_all(fd: i32, bytes: &[u8]) {

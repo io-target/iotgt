@@ -27,8 +27,8 @@ use crate::control::server::{CtlOps, CtlState, StatsSource};
 use crate::cpus::{CpuTopology, spread_cpus};
 use crate::engine::permit::ConnPermit;
 use crate::engine::queue::{QueueStats, QueueStatsSnapshot};
-use crate::uring::mailbox::{Mailbox, MailboxSender, mailbox};
-use crate::uring::{QueueRuntime, RingConfig};
+use iotgt_io::mailbox::{Mailbox, MailboxSender, mailbox};
+use iotgt_io::{QueueRuntime, RingConfig};
 use tracing::{error, info, warn};
 
 /// What a connection reports to its queue thread once its dispatch state
@@ -321,7 +321,7 @@ fn clear_thread_stats(queues: &[Rc<QueueStats>], retired: &mut QueueStatsSnapsho
         stats.reset();
     }
     *retired = QueueStatsSnapshot::default();
-    let _ = crate::uring::reset_reactor_stats();
+    let _ = iotgt_io::reset_reactor_stats();
 }
 
 /// Fold queues whose connection is gone (this list holds the only
@@ -357,7 +357,7 @@ fn thread_stats_json(
             "errors": s.errors,
         })
     }
-    let ring = crate::uring::reactor_stats().unwrap_or_default();
+    let ring = iotgt_io::reactor_stats().unwrap_or_default();
     let queues: Vec<_> = queues
         .iter()
         .map(|stats| {
@@ -378,7 +378,7 @@ fn thread_stats_json(
     serde_json::json!({
         "name": name,
         "tid": crate::cpus::thread::current_tid(),
-        "fixed_bufs_free": crate::uring::fixed_buffers_free(),
+        "fixed_bufs_free": iotgt_io::fixed_buffers_free(),
         "ring": { "parks": ring.parks, "sqes": ring.sqes,
                   "send_sqes": ring.send_sqes, "recv_sqes": ring.recv_sqes,
                   "read_sqes": ring.read_sqes, "write_sqes": ring.write_sqes,
@@ -1122,7 +1122,7 @@ async fn control_loop<T: Transport>(
 /// the target could not bind or be set up.
 pub fn spawn<T: Transport>(config: TargetConfig<T::Config>) -> io::Result<SocketAddr> {
     // The pool starts only on the first connection: refuse here, not then.
-    if !crate::uring::probe()?.phase1_ok() {
+    if !iotgt_io::probe()?.phase1_ok() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "kernel lacks required io_uring features: upgrade to Linux 6.15 or later",
@@ -1158,7 +1158,7 @@ mod tests {
         start_all,
     };
     use crate::engine::queue::{QueueStats, QueueStatsSnapshot};
-    use crate::uring::mailbox::{Mailbox, mailbox};
+    use iotgt_io::mailbox::{Mailbox, mailbox};
     use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::Arc;

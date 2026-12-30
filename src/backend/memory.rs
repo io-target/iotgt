@@ -68,7 +68,7 @@ impl MemoryBackend {
         if us == 0 {
             return;
         }
-        if let Ok(sleep) = crate::uring::ops::sleep(Duration::from_micros(us)) {
+        if let Ok(sleep) = iotgt_io::ops::sleep(Duration::from_micros(us)) {
             let _ = sleep.await;
         }
     }

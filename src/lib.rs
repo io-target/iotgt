@@ -7,8 +7,6 @@
 //!   tag, shared buffer pool, connection permits, the
 //!   [`engine::backend::Backend`] trait, the generic per-connection
 //!   context. No IO, no dependencies.
-//! - [`uring`]: the per-thread io_uring reactor and op futures under a
-//!   Tokio current-thread runtime, plus the cross-thread mailbox.
 //! - [`cpus`]: locality-aware even CPU grouping for IO-thread pinning.
 //! - [`stream`]: the ZC-aware gather-send harness and ring reader shared by
 //!   stream transports.
@@ -23,11 +21,17 @@
 //!   layer — CM connection management, reactor-driven CQ reaping,
 //!   work-request helpers and statistics. Needs the system rdma-core.
 //!
+//! All I/O goes through the crate [`iotgt_io`]: the per-thread io_uring
+//! reactor and op futures under a Tokio current-thread runtime, plus the
+//! cross-thread mailbox. Its types are in the signatures here, so a frontend
+//! depends on both crates.
+//!
 //! The modules keep the dependency DAG their crate boundaries used to
-//! enforce: `engine`, `uring` and `cpus` import no sibling; `stream`,
-//! `queue`, `backend` and `rdma` build on `engine` + `uring`; `control` on
-//! `engine`, `backend` and `cpus`; `harness` on `engine`, `uring`, `cpus`
-//! and `control`. `tests/layering.rs` checks it, and that `engine` stays
+//! enforce: `engine` and `cpus` import no sibling; `stream`, `queue`,
+//! `backend` and `rdma` build on `engine`; `control` on `engine`, `backend`
+//! and `cpus`; `harness` on `engine`, `cpus` and `control`. Only `stream`,
+//! `queue`, `backend`, `rdma` and `harness` use `iotgt_io`.
+//! `tests/layering.rs` checks it, and that `engine` stays
 //! free of external crates (but `vstd`, for the internal feature
 //! `verify`). Module internals are sealed with `pub(in crate::<module>)`;
 //! `pub(crate)` is kept for the few items one sibling module provides to
@@ -44,25 +48,14 @@ pub mod queue;
 #[cfg(feature = "rdma")]
 pub mod rdma;
 pub mod stream;
-pub mod uring;
 
 /// Compile-fail checks on the shape of the public API. The module exists
 /// only while rustdoc collects doctests, so `cargo test` runs these and
 /// nothing else sees them. Each block must fail with exactly its error
 /// code.
 ///
-/// `GatherBatch::push_raw` is `unsafe`: the kernel reads the pointer it
-/// records when the batch is sent.
-///
-/// ```compile_fail,E0133
-/// let mut batch = iotgt::uring::sendbatch::GatherBatch::new(4096, 8);
-/// let data = [0u8; 4];
-/// batch.push_raw(data.as_ptr(), data.len());
-/// ```
-///
 /// Each public item has one path: `engine::backend::Backend`,
-/// `engine::slotq::SlotState`, `uring::bufring::BufRing`,
-/// `uring::ops::BackendFd`. No parent module re-exports them.
+/// `engine::slotq::SlotState`. No parent module re-exports them.
 ///
 /// ```compile_fail,E0432
 /// use iotgt::engine::{Backend, BackendError, LbaRange, Topology};
@@ -70,14 +63,6 @@ pub mod uring;
 ///
 /// ```compile_fail,E0432
 /// use iotgt::engine::queue::{Slot, SlotState};
-/// ```
-///
-/// ```compile_fail,E0432
-/// use iotgt::uring::{BufRing, RecvChunk};
-/// ```
-///
-/// ```compile_fail,E0432
-/// use iotgt::uring::BackendFd;
 /// ```
 ///
 /// `QueueCore` is not a smart pointer: slot methods are called on
@@ -110,90 +95,12 @@ pub mod uring;
 /// let _ = core.qid;
 /// ```
 ///
-/// Moving a `BufRing`'s recv bookkeeping is `unsafe`: `StreamReader` turns
-/// its offsets into slices, so a wrong call lets safe code read memory that
-/// the kernel rewrites.
-///
-/// ```compile_fail,E0133
-/// fn f(ring: &iotgt::uring::bufring::BufRing) { ring.recv_advance(0, 1 << 20); }
-/// ```
-///
-/// ```compile_fail,E0133
-/// fn f(ring: &iotgt::uring::bufring::BufRing) { ring.recv_done(0); }
-/// ```
-///
-/// The request of `ops::recv_multi` is private.
-///
-/// ```compile_fail,E0603
-/// use iotgt::uring::request::RecvMulti;
-/// ```
-///
-/// Only this crate can add a request: the trait behind `Request`, which says
-/// how the driver does one, has no public path.
-///
-/// ```compile_fail,E0277
-/// struct Mine;
-/// impl iotgt::uring::request::Request for Mine {
-///     type Op = iotgt::uring::ops::RawOp;
-/// }
-/// ```
-///
-/// ```compile_fail,E0603
-/// use iotgt::uring::Lower;
-/// ```
-///
-/// `submit` is `unsafe`: it keeps neither the memory nor the fd of a request.
-///
-/// ```compile_fail,E0133
-/// let _ = iotgt::uring::ops::submit(&iotgt::uring::request::Accept { fd: 0 });
-/// ```
-///
-/// Releasing a recv-ring borrow is `unsafe`, on the ring and through the
-/// engine's `RingProvider` seam: an extra release hands the buffer back to
-/// the kernel while a write still reads it.
-///
-/// ```compile_fail,E0133
-/// fn f(ring: &iotgt::uring::bufring::BufRing) { ring.release(0); }
-/// ```
+/// Releasing a recv-ring borrow through the engine's `RingProvider` seam is
+/// `unsafe`: an extra release hands the buffer back to the kernel while a
+/// write still reads it.
 ///
 /// ```compile_fail,E0133
 /// fn f(p: &dyn iotgt::engine::pool::RingProvider) { p.release(0); }
-/// ```
-///
-/// A socket op takes a `SharedFd`, not a raw fd number: its slab entry
-/// keeps a clone, so the fd stays open until the op's terminal CQE.
-///
-/// ```compile_fail,E0308
-/// let _ = iotgt::uring::ops::recv(0, vec![0u8; 8].into_boxed_slice());
-/// ```
-///
-/// ```compile_fail,E0308
-/// fn f(rt: &iotgt::uring::QueueRuntime) {
-///     let _ = rt.reactor().fixed_file_index(0);
-/// }
-/// ```
-///
-/// A `SharedFd` lives on its queue thread: ops on other threads' rings
-/// cannot hold it.
-///
-/// ```compile_fail,E0277
-/// fn send<T: Send>() {}
-/// send::<iotgt::uring::ops::SharedFd>();
-/// ```
-///
-/// A disk op names a `BackendFd`, which holds no reference, so it is
-/// `unsafe`: the caller keeps the file open until the op completes.
-///
-/// ```compile_fail,E0133
-/// let _ = iotgt::uring::ops::fsync(iotgt::uring::ops::BackendFd::Raw(0), false);
-/// ```
-///
-/// ```compile_fail,E0133
-/// let _ = iotgt::uring::ops::fallocate(iotgt::uring::ops::BackendFd::Raw(0), 0, 0, 0);
-/// ```
-///
-/// ```compile_fail,E0133
-/// let _ = iotgt::uring::ops::block_discard(iotgt::uring::ops::BackendFd::Raw(0), 0, 0);
 /// ```
 #[cfg_attr(
     feature = "control",

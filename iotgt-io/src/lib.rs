@@ -1,0 +1,261 @@
+//! Per-thread io_uring reactor and operation futures.
+//!
+//! One ring per queue thread, created with `SINGLE_ISSUER | DEFER_TASKRUN`.
+//! Operations are futures whose state lives in a per-thread slab; the slab
+//! key is the io_uring `user_data`. The reactor integrates with a Tokio
+//! current-thread runtime via the `on_thread_park` hook: `io_uring_enter`
+//! is the park primitive, so submission is batched and the steady-state
+//! syscall count approaches zero under load.
+//!
+//! # Threading model
+//!
+//! Everything in this crate is deliberately thread-local and `!Send`:
+//! a [`QueueRuntime`] owns one reactor and one Tokio current-thread runtime
+//! on the thread that created it. The only cross-thread entry point is the
+//! [`mailbox`] doorbell.
+//!
+//! # Cancellation contract
+//!
+//! Owned-buffer ops ([`ops::read_at`], [`ops::recv`], ...) are safe to drop
+//! at any time: the buffer lives in the reactor slab until the kernel's
+//! terminal CQE arrives. Raw-pointer ops ([`ops::recv_raw`], ...) require
+//! the caller to keep the memory valid until the op completes or the
+//! reactor is drained — see the per-function safety docs.
+//!
+//! See `docs/architecture.md` ("Reactor") for the full design.
+
+pub mod bufring;
+mod common;
+#[cfg(iotgt_compio)]
+mod compio;
+#[cfg(not(iotgt_compio))]
+mod cqe;
+// It has no registered files, for which `file` keeps ids.
+#[cfg_attr(iotgt_compio, allow(dead_code))]
+mod file;
+mod fixed;
+pub mod mailbox;
+mod op;
+pub mod ops;
+#[cfg(not(iotgt_compio))]
+mod probe;
+#[cfg(not(iotgt_compio))]
+mod reactor;
+mod register_error;
+pub mod request;
+mod runtime;
+pub mod sendbatch;
+#[cfg(not(iotgt_compio))]
+mod sqe;
+
+// The driver: what turns a request into an operation (`Lower`), how one ends,
+// and the reactor. Nothing else here says which driver it is.
+#[cfg(iotgt_compio)]
+use compio::{cqe, lower::ToCompio as Lower, probe, reactor};
+#[cfg(not(iotgt_compio))]
+use sqe::ToSqe as Lower;
+
+pub use common::{Features, ReactorStats, RingConfig};
+pub use cqe::Completion;
+pub use file::BackendFile;
+pub use fixed::{FixedBuffer, fixed_buffers_free, register_fixed_buffer};
+pub use probe::probe;
+pub use reactor::Reactor;
+pub use register_error::RegisterError;
+pub use runtime::QueueRuntime;
+
+/// Lifetime ring counters of the current thread's reactor.
+///
+/// Errors if the thread has no live [`QueueRuntime`].
+pub fn reactor_stats() -> std::io::Result<ReactorStats> {
+    Ok(reactor::Reactor::current()?.stats())
+}
+
+/// Zero the current thread's ring counters (the stats-clear path).
+///
+/// Errors if the thread has no live [`QueueRuntime`].
+pub fn reset_reactor_stats() -> std::io::Result<()> {
+    reactor::Reactor::current()?.reset_stats();
+    Ok(())
+}
+
+/// Register a park-probe on the current thread's reactor: a callback run by
+/// the park hook before each sleep, letting a transport drain a foreign
+/// completion source (e.g. an RDMA CQ) with no fd round-trip while the thread
+/// is busy. Return `true` if the probe produced work (park then skips the
+/// sleep); returning `false` promises the probe armed its own wakeup first.
+/// Returns a handle id for [`remove_park_probe`]; the probe MUST be removed
+/// before the resources it polls are torn down. Errors if the thread has no
+/// live reactor.
+/// With a `spin` predicate, the park hook busy-spins for as long as the
+/// predicate returns `true` (poll mode: one core traded for latency, scoped
+/// to when IO is actually in flight) instead of sleeping; on `false` the
+/// probe must have armed its own wake source.
+pub fn add_park_probe(
+    probe: Box<dyn Fn() -> bool>,
+    spin: Option<Box<dyn Fn() -> bool>>,
+) -> std::io::Result<u64> {
+    Ok(reactor::Reactor::current()?.add_park_probe(probe, spin))
+}
+
+/// Remove a probe registered by [`add_park_probe`] (no-op without a reactor).
+pub fn remove_park_probe(id: u64) {
+    if let Ok(r) = reactor::Reactor::current() {
+        r.remove_park_probe(id);
+    }
+}
+
+/// Fixed-file table index for `file` on the current thread's reactor, lazily
+/// registering it on first use — `Ok(idx)` means disk ops may address `file`
+/// via [`ops::BackendFd::Fixed`], an error means use [`ops::BackendFd::Raw`].
+/// See [`Reactor::fixed_file_index`].
+///
+/// As with [`register_fixed_buffer`], the returned index is valid only on the
+/// reactor that minted it (the calling thread's); reactor handles are `!Send`,
+/// so an index can never reach another thread's ring.
+pub fn fixed_file_index(file: &BackendFile) -> Result<u16, RegisterError> {
+    reactor::Reactor::current()
+        .map_err(|_| RegisterError::NoReactor)?
+        .fixed_file_index(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{QueueRuntime, ReactorStats, RingConfig, ops, reactor_stats};
+
+    #[test]
+    fn reactor_stats_errors_off_runtime() {
+        assert!(reactor_stats().is_err());
+    }
+
+    #[test]
+    fn reactor_stats_reset_zeroes_counters() {
+        let rt = QueueRuntime::new(RingConfig::default()).expect("runtime");
+        rt.block_on(async {
+            ops::sleep(Duration::from_millis(1))
+                .expect("sleep op")
+                .await
+                .expect("sleep completes");
+            assert!(reactor_stats().expect("live").sqes > 0);
+            super::reset_reactor_stats().expect("live");
+            let after = reactor_stats().expect("live");
+            assert_eq!(after, ReactorStats::default(), "{after:?}");
+            // Counting resumes from zero.
+            ops::sleep(Duration::from_millis(1))
+                .expect("sleep op")
+                .await
+                .expect("sleep completes");
+            assert_eq!(reactor_stats().expect("live").sqes, 1);
+        });
+    }
+}
+
+/// Compile-fail checks on the shape of the public API. The module exists
+/// only while rustdoc collects doctests, so `cargo test` runs these and
+/// nothing else sees them. Each block must fail with exactly its error
+/// code.
+///
+/// `GatherBatch::push_raw` is `unsafe`: the kernel reads the pointer it
+/// records when the batch is sent.
+///
+/// ```compile_fail,E0133
+/// let mut batch = iotgt_io::sendbatch::GatherBatch::new(4096, 8);
+/// let data = [0u8; 4];
+/// batch.push_raw(data.as_ptr(), data.len());
+/// ```
+///
+/// Each public item has one path, such as `bufring::BufRing` and
+/// `ops::BackendFd`. The crate root does not re-export them.
+///
+/// ```compile_fail,E0432
+/// use iotgt_io::{BufRing, RecvChunk};
+/// ```
+///
+/// ```compile_fail,E0432
+/// use iotgt_io::BackendFd;
+/// ```
+///
+/// Moving a `BufRing`'s recv bookkeeping is `unsafe`: `StreamReader` turns
+/// its offsets into slices, so a wrong call lets safe code read memory that
+/// the kernel rewrites.
+///
+/// ```compile_fail,E0133
+/// fn f(ring: &iotgt_io::bufring::BufRing) { ring.recv_advance(0, 1 << 20); }
+/// ```
+///
+/// ```compile_fail,E0133
+/// fn f(ring: &iotgt_io::bufring::BufRing) { ring.recv_done(0); }
+/// ```
+///
+/// The request of `ops::recv_multi` is private.
+///
+/// ```compile_fail,E0603
+/// use iotgt_io::request::RecvMulti;
+/// ```
+///
+/// Only this crate can add a request: the trait behind `Request`, which says
+/// how the driver does one, has no public path.
+///
+/// ```compile_fail,E0277
+/// struct Mine;
+/// impl iotgt_io::request::Request for Mine {
+///     type Op = iotgt_io::ops::RawOp;
+/// }
+/// ```
+///
+/// ```compile_fail,E0603
+/// use iotgt_io::Lower;
+/// ```
+///
+/// `submit` is `unsafe`: it keeps neither the memory nor the fd of a request.
+///
+/// ```compile_fail,E0133
+/// let _ = iotgt_io::ops::submit(&iotgt_io::request::Accept { fd: 0 });
+/// ```
+///
+/// Releasing a recv-ring borrow is `unsafe`: an extra release hands the buffer
+/// back to the kernel while a write still reads it.
+///
+/// ```compile_fail,E0133
+/// fn f(ring: &iotgt_io::bufring::BufRing) { ring.release(0); }
+/// ```
+///
+/// A socket op takes a `SharedFd`, not a raw fd number: its slab entry
+/// keeps a clone, so the fd stays open until the op's terminal CQE.
+///
+/// ```compile_fail,E0308
+/// let _ = iotgt_io::ops::recv(0, vec![0u8; 8].into_boxed_slice());
+/// ```
+///
+/// ```compile_fail,E0308
+/// fn f(rt: &iotgt_io::QueueRuntime) {
+///     let _ = rt.reactor().fixed_file_index(0);
+/// }
+/// ```
+///
+/// A `SharedFd` lives on its queue thread: ops on other threads' rings
+/// cannot hold it.
+///
+/// ```compile_fail,E0277
+/// fn send<T: Send>() {}
+/// send::<iotgt_io::ops::SharedFd>();
+/// ```
+///
+/// A disk op names a `BackendFd`, which holds no reference, so it is
+/// `unsafe`: the caller keeps the file open until the op completes.
+///
+/// ```compile_fail,E0133
+/// let _ = iotgt_io::ops::fsync(iotgt_io::ops::BackendFd::Raw(0), false);
+/// ```
+///
+/// ```compile_fail,E0133
+/// let _ = iotgt_io::ops::fallocate(iotgt_io::ops::BackendFd::Raw(0), 0, 0, 0);
+/// ```
+///
+/// ```compile_fail,E0133
+/// let _ = iotgt_io::ops::block_discard(iotgt_io::ops::BackendFd::Raw(0), 0, 0);
+/// ```
+#[cfg(doctest)]
+mod api_shape {}
