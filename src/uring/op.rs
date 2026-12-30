@@ -6,12 +6,13 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-use crate::uring::Lower;
-use crate::uring::common::SqeClass;
-use crate::uring::cqe::Completion;
+use crate::uring::cqe::CqeResult;
 use crate::uring::ops::SharedFd;
-use crate::uring::reactor::Reactor;
-use crate::uring::request::Timespec;
+use crate::uring::reactor::{Reactor, SqeClass};
+
+/// `user_data` sentinel for SQEs whose CQE carries no op state
+/// (e.g. ASYNC_CANCEL issued on orphaning).
+pub(in crate::uring) const IGNORE_USER_DATA: u64 = u64::MAX;
 
 /// Resources owned by the slab entry while the kernel may still reference
 /// them. They are released (or handed back to the caller) only once the
@@ -24,7 +25,7 @@ pub(in crate::uring) enum Resources {
     /// One owned data buffer (read/write/recv/send).
     Buffer(Box<[u8]>),
     /// Timespec referenced by a TIMEOUT SQE.
-    Timespec(#[allow(dead_code)] Box<Timespec>),
+    Timespec(#[allow(dead_code)] Box<io_uring::types::Timespec>),
     /// msghdr + iovecs + buffers referenced by a SENDMSG SQE.
     Msg(Box<MsgResources>),
 }
@@ -85,9 +86,9 @@ impl MsgResources {
 pub(in crate::uring) struct OpEntry {
     /// First pending CQE, inline: single-shot ops (the vast majority)
     /// complete without touching the heap-backed overflow queue.
-    pub(in crate::uring) first: Option<Completion>,
+    pub(in crate::uring) first: Option<CqeResult>,
     /// Overflow for multishot bursts only.
-    pub(in crate::uring) overflow: VecDeque<Completion>,
+    pub(in crate::uring) overflow: VecDeque<CqeResult>,
     pub(in crate::uring) waker: Option<Waker>,
     /// Terminal CQE seen (single-shot completion, or multishot CQE
     /// without `IORING_CQE_F_MORE`). No further CQEs will arrive.
@@ -118,7 +119,7 @@ impl OpEntry {
         }
     }
 
-    pub(in crate::uring) fn push_result(&mut self, result: Completion) {
+    pub(in crate::uring) fn push_result(&mut self, result: CqeResult) {
         if self.first.is_none() && self.overflow.is_empty() {
             self.first = Some(result);
         } else {
@@ -126,7 +127,7 @@ impl OpEntry {
         }
     }
 
-    pub(in crate::uring) fn pop_result(&mut self) -> Option<Completion> {
+    pub(in crate::uring) fn pop_result(&mut self) -> Option<CqeResult> {
         self.first.take().or_else(|| self.overflow.pop_front())
     }
 
@@ -136,13 +137,11 @@ impl OpEntry {
 
     /// Throw away a result of a dropped future. An accepted connection is
     /// closed: nobody else knows its fd.
-    pub(in crate::uring) fn discard(&self, result: Completion) {
-        if matches!(self.resources, Resources::Accept)
-            && let Some(fd) = result.accepted_fd()
-        {
+    pub(in crate::uring) fn discard(&self, result: CqeResult) {
+        if matches!(self.resources, Resources::Accept) && result.result >= 0 {
             // SAFETY: a successful accept CQE carries a fresh fd owned by us,
             // and no future took this one.
-            drop(unsafe { OwnedFd::from_raw_fd(fd) });
+            drop(unsafe { OwnedFd::from_raw_fd(result.result) });
         }
     }
 }
@@ -167,30 +166,26 @@ impl std::fmt::Debug for Op {
 }
 
 impl Op {
-    /// Submit `request` with `resources`, and a clone of `fd` if given, kept
-    /// alive in the slab entry.
+    /// Submit an SQE built by `build` (which receives the `user_data` key)
+    /// with `resources`, and a clone of `fd` if given, kept alive in the
+    /// slab entry.
     pub(in crate::uring) fn submit(
         fd: Option<&SharedFd>,
-        request: &impl Lower,
+        build: impl FnOnce(u64) -> io_uring::squeue::Entry,
         resources: Resources,
     ) -> std::io::Result<Op> {
-        Self::submit_classed(fd, request, resources, SqeClass::Other)
+        Self::submit_classed(fd, build, resources, SqeClass::Other)
     }
 
     /// As [`Op::submit`], tagging the SQE for the send/recv counters.
-    ///
-    /// Always inlined, with [`Reactor::submit_op`], so that a constructor
-    /// fills in its SQE without a call. Left to the compiler, a read of
-    /// `/dev/zero` at queue depth 32 took 2 to 4% longer on some cores.
-    #[inline(always)]
     pub(in crate::uring) fn submit_classed(
         fd: Option<&SharedFd>,
-        request: &impl Lower,
+        build: impl FnOnce(u64) -> io_uring::squeue::Entry,
         resources: Resources,
         class: SqeClass,
     ) -> std::io::Result<Op> {
         let reactor = Reactor::current()?;
-        let key = reactor.submit_op(request, resources, fd.cloned(), class)?;
+        let key = reactor.submit_op(build, resources, fd.cloned(), class)?;
         Ok(Op {
             reactor,
             key,
@@ -203,7 +198,7 @@ impl Op {
     pub(in crate::uring) fn poll_single(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<(Completion, Resources)> {
+    ) -> Poll<(CqeResult, Resources)> {
         assert!(!self.done, "op polled after completion");
         let mut slab = self.reactor.slab_mut();
         let entry = slab.get_mut(self.key).expect("op entry vanished");
@@ -227,22 +222,6 @@ impl Drop for Op {
     }
 }
 
-/// A future that a request can be submitted for, with nothing for the slab
-/// entry to own but the fd.
-pub trait Start: Sized {
-    /// Submit `request`; the slab entry keeps a clone of `fd`, if given.
-    ///
-    /// # Safety
-    ///
-    /// As `ops::submit`, except for `fd`.
-    #[doc(hidden)]
-    unsafe fn start(
-        fd: Option<&SharedFd>,
-        request: &impl Lower,
-        class: SqeClass,
-    ) -> std::io::Result<Self>;
-}
-
 /// Handle to one submitted multishot operation (multishot accept, ...).
 pub(in crate::uring) struct MultiOp {
     reactor: Rc<Reactor>,
@@ -260,15 +239,24 @@ impl std::fmt::Debug for MultiOp {
 }
 
 impl MultiOp {
-    /// As [`Op::submit_classed`], for an op that may post many CQEs.
+    /// As [`Op::submit`], for an op that may post many CQEs.
+    pub(in crate::uring) fn submit(
+        fd: Option<&SharedFd>,
+        build: impl FnOnce(u64) -> io_uring::squeue::Entry,
+        resources: Resources,
+    ) -> std::io::Result<MultiOp> {
+        Self::submit_classed(fd, build, resources, SqeClass::Other)
+    }
+
+    /// As [`MultiOp::submit`], tagging the SQE for the send/recv counters.
     pub(in crate::uring) fn submit_classed(
         fd: Option<&SharedFd>,
-        request: &impl Lower,
+        build: impl FnOnce(u64) -> io_uring::squeue::Entry,
         resources: Resources,
         class: SqeClass,
     ) -> std::io::Result<MultiOp> {
         let reactor = Reactor::current()?;
-        let key = reactor.submit_op(request, resources, fd.cloned(), class)?;
+        let key = reactor.submit_op(build, resources, fd.cloned(), class)?;
         Ok(MultiOp {
             reactor,
             key,
@@ -278,7 +266,7 @@ impl MultiOp {
 
     /// Poll for the next completion; `Ready(None)` after the terminal CQE
     /// has been consumed.
-    pub(in crate::uring) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Completion>> {
+    pub(in crate::uring) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<CqeResult>> {
         if self.done {
             return Poll::Ready(None);
         }

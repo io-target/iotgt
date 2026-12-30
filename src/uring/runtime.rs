@@ -4,8 +4,7 @@ use std::future::Future;
 use std::io;
 use std::rc::Rc;
 
-use crate::uring::common::RingConfig;
-use crate::uring::reactor::Reactor;
+use crate::uring::reactor::{Reactor, RingConfig};
 
 /// One queue thread's runtime: a Tokio current-thread scheduler whose park
 /// primitive is the thread's io_uring.

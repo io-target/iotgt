@@ -31,7 +31,6 @@ cargo test --test layering                   # the module DAG
 cargo test --test blk_frontend               # the test-only blk frontend end to end
 cargo check --no-default-features            # also: --features control|harness|rdma|test-helpers|verify, --all-features
 cargo test --no-default-features --features control,harness   # no rdma-core needed
-RUSTFLAGS="--cfg iotgt_compio" cargo test --no-default-features --features control,harness   # the compio driver of `uring`; use a CARGO_TARGET_DIR of its own
 cargo clippy --all-targets
 cargo fmt
 cargo doc --no-default-features --features control,harness --no-deps
@@ -40,11 +39,6 @@ cargo publish --dry-run                      # never without --dry-run
 scripts/verus.sh                             # the Verus proofs; says which release to install
 scripts/verus.sh rdma                        # also those in src/rdma; needs rdma-core
 ```
-
-`uring` has two drivers: io_uring, and with `--cfg iotgt_compio` compio
-(`src/uring/compio/`, architecture §4). Only `src/uring` may name either;
-code above it is written once. A test that a driver cannot pass is ignored
-with a reason (`#[cfg_attr(iotgt_compio, ignore = "…")]`).
 
 Every feature combination must build without warnings (an import only
 one feature uses is gated with it); CI (`.github/workflows/ci.yml`)
@@ -75,7 +69,7 @@ rdma-core.
 | Module | Role | May import |
 |---|---|---|
 | `engine` | queue engine: slots, buffer pool, permits, `Backend`, `QueueCore<C>`, limits | nothing (no `crate::` sibling, no external crate but `vstd` under `verify`) |
-| `uring` | per-thread reactor (io_uring, or compio) + op futures, mailbox, Tokio park integration | no sibling module |
+| `uring` | per-thread io_uring reactor + op futures, mailbox, Tokio park integration | no sibling module |
 | `cpus` | locality-aware even CPU grouping (`spread_cpus`) | no sibling module |
 | `stream` | `StreamSender` (gather/ZC send) and `StreamReader` (recv byte source) | `engine`, `uring` |
 | `queue` | `Queue<C, W>`: install, one task per command slot, drain-or-leak teardown | `engine`, `uring` |
@@ -117,7 +111,7 @@ meet only in the queue's slot engine and send list.
 ## Invariants — do not break
 
 - **Zero steady-state allocation, zero locks, zero atomic RMW on the IO
-  path** (of the io_uring driver; compio allocates and locks). All slots/buffers/tasks are preallocated at queue install.
+  path.** All slots/buffers/tasks are preallocated at queue install.
 - **Cross-thread communication into a queue thread goes only through its
   mailbox** (`iotgt::uring`). Queue-thread handles are deliberately not
   `Send`; the type system enforces this rule.
@@ -126,10 +120,8 @@ meet only in the queue's slot engine and send list.
   entry; the entry is freed only on the terminal CQE. Anything touching
   `iotgt::uring` op lifecycles must preserve this (stress-tested by
   `tests/uring_drop_stress.rs`). The reactor internals
-  (`Reactor::current`, `submit_op`, the slab, `Op`/`MultiOp`/`OpEntry`,
-  `ToSqe`, `ToCompio`) have no path outside `uring`: no sibling module may
-  reach them. Public are the request structs and `ops::submit`, which is
-  `unsafe`: it keeps nothing alive for its caller.
+  (`Reactor::current`, `submit_op`, the slab, `Op`/`MultiOp`/`OpEntry`)
+  are `pub(in crate::uring)`: no sibling module may reach them.
 - **The module DAG above holds** (`tests/layering.rs`). `engine` stays
   dependency-free (but `vstd`, under `verify`) and in particular must not
   import `uring`; the pieces that need both live in their own modules

@@ -25,45 +25,26 @@
 //! See `docs/architecture.md` ("Reactor") for the full design.
 
 pub mod bufring;
-mod common;
-#[cfg(iotgt_compio)]
-mod compio;
-#[cfg(not(iotgt_compio))]
 mod cqe;
-// It has no registered files, for which `file` keeps ids.
-#[cfg_attr(iotgt_compio, allow(dead_code))]
 mod file;
 mod fixed;
 pub mod mailbox;
 mod op;
 pub mod ops;
-#[cfg(not(iotgt_compio))]
 mod probe;
-#[cfg(not(iotgt_compio))]
 mod reactor;
 mod register_error;
-pub mod request;
 mod runtime;
 pub mod sendbatch;
-#[cfg(not(iotgt_compio))]
-mod sqe;
 
-// The driver: what turns a request into an operation (`Lower`), how one ends,
-// and the reactor. Nothing else here says which driver it is.
-#[cfg(iotgt_compio)]
-use compio::{cqe, lower::ToCompio as Lower, probe, reactor};
-#[cfg(not(iotgt_compio))]
-use sqe::ToSqe as Lower;
-
-pub use common::{Features, ReactorStats, RingConfig};
-pub use cqe::Completion;
+pub use cqe::CqeResult;
 pub use file::BackendFile;
 pub use fixed::FixedBuffer;
 #[cfg(feature = "harness")]
 pub(crate) use fixed::fixed_buffers_free;
 pub(crate) use fixed::register_fixed_buffer;
-pub use probe::probe;
-pub use reactor::Reactor;
+pub use probe::{Features, probe};
+pub use reactor::{Reactor, ReactorStats, RingConfig};
 pub use register_error::RegisterError;
 pub use runtime::QueueRuntime;
 

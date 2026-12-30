@@ -201,7 +201,7 @@ fn code_lines(dir: &Path) -> Vec<(String, usize, String)> {
 /// The crate's dependencies as code names them (`io-uring` → `io_uring`):
 /// the keys of `[dependencies]`, `[dev-dependencies]` and
 /// `[build-dependencies]` in `Cargo.toml` (or their `[<table>.<name>]`
-/// form), those of a `[target.'cfg(…)'.<table>]` included, minus the self dev-dependency. Read at test time, so a dependency
+/// form), minus the self dev-dependency. Read at test time, so a dependency
 /// added later is covered without editing this test.
 fn dependencies() -> Vec<String> {
     const TABLES: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
@@ -212,10 +212,6 @@ fn dependencies() -> Vec<String> {
         let line = line.split('#').next().unwrap().trim();
         if let Some(table) = line.strip_prefix('[') {
             let table = table.trim_end_matches(']').trim();
-            let table = match table.strip_prefix("target.'") {
-                Some(target) => target.split_once("'.").map_or(table, |(_, table)| table),
-                None => table,
-            };
             in_table = TABLES.contains(&table);
             for &t in TABLES {
                 if let Some(name) = table.strip_prefix(t).and_then(|n| n.strip_prefix('.')) {
@@ -344,21 +340,6 @@ fn engine_has_no_external_dependencies() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// Only `uring` knows that it has two drivers.
-#[test]
-fn no_sibling_names_a_driver() {
-    for module in modules().iter().filter(|m| *m != "uring") {
-        for (path, n, code) in code_lines(&src().join(module)) {
-            for name in ["io_uring", "iotgt_compio", "compio_driver", "compio_buf"] {
-                assert!(
-                    after_word(&code, name).is_empty(),
-                    "{path}:{n}: `{module}` must not name the driver `{name}`"
-                );
-            }
-        }
-    }
-}
-
 #[test]
 fn scan_reads_code_not_prose() {
     let text = "use crate::uring; // crate::stream\n\
@@ -373,6 +354,5 @@ fn scan_reads_code_not_prose() {
     assert_eq!(lines[3].trim(), "x");
     let deps = dependencies();
     assert!(deps.iter().any(|d| d == "io_uring"), "{deps:?}");
-    assert!(deps.iter().any(|d| d == "compio_driver"), "{deps:?}");
     assert!(!deps.iter().any(|d| d == "iotgt"), "{deps:?}");
 }
