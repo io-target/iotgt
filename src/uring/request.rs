@@ -190,7 +190,7 @@ impl Request for RecvMsg {
 }
 
 /// Many completions, each with a buffer of the provided-buffer ring `bgid`.
-/// Not public, as `ops::recv_multi`: only the ring's reader may use it.
+/// Not public: `ops::recv_multi` is the way to submit it.
 #[derive(Clone, Copy)]
 #[cfg_attr(iotgt_compio, allow(dead_code))] // which has no such ring
 pub(in crate::uring) struct RecvMulti {

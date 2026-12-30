@@ -110,45 +110,19 @@ pub mod uring;
 /// let _ = core.qid;
 /// ```
 ///
-/// A `BufRing`'s recv bookkeeping is crate-private: `StreamReader` turns
-/// its offsets into slices, so it must be the only code that moves them.
-/// Each block names one item.
+/// Moving a `BufRing`'s recv bookkeeping is `unsafe`: `StreamReader` turns
+/// its offsets into slices, so a wrong call lets safe code read memory that
+/// the kernel rewrites.
 ///
-/// ```compile_fail,E0624
+/// ```compile_fail,E0133
 /// fn f(ring: &iotgt::uring::bufring::BufRing) { ring.recv_advance(0, 1 << 20); }
 /// ```
 ///
-/// ```compile_fail,E0624
+/// ```compile_fail,E0133
 /// fn f(ring: &iotgt::uring::bufring::BufRing) { ring.recv_done(0); }
 /// ```
 ///
-/// ```compile_fail,E0624
-/// fn f(ring: &iotgt::uring::bufring::BufRing) -> usize { ring.recv_off(0) }
-/// ```
-///
-/// ```compile_fail,E0624
-/// fn f(ring: &iotgt::uring::bufring::BufRing) -> u64 { ring.provide_gen() }
-/// ```
-///
-/// ```compile_fail,E0624
-/// fn f(ring: &iotgt::uring::bufring::BufRing) { drop(ring.wait_for_provide(0)); }
-/// ```
-///
-/// ```compile_fail,E0624
-/// fn f(ring: &iotgt::uring::bufring::BufRing) -> u16 { ring.bgid() }
-/// ```
-///
-/// ```compile_fail,E0603
-/// let _ = iotgt::uring::ops::recv_multi(0, 0);
-/// ```
-///
-/// ```compile_fail,E0603
-/// use iotgt::uring::ops::RecvMultiOp;
-/// ```
-///
-/// ```compile_fail,E0603
-/// use iotgt::uring::bufring::RecvChunk;
-/// ```
+/// The request of `ops::recv_multi` is private.
 ///
 /// ```compile_fail,E0603
 /// use iotgt::uring::request::RecvMulti;

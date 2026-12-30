@@ -297,7 +297,11 @@ impl RingMode {
                 // ring the recv loop is done with it (returns to the kernel
                 // now if unborrowed, else on the last BufRing::release); the
                 // running offset resets to 0 when the buffer is re-provided.
-                self.ring.recv_done(cur.bid);
+                // SAFETY: the chunk had `buf_more` clear and is taken out of
+                // `cur` below, so this is the one call for it. Its window has
+                // ended: it borrowed `self`, and a ring has one reader (see
+                // the module doc of `bufring`).
+                unsafe { self.ring.recv_done(cur.bid) };
             }
             self.cur = None;
         }
@@ -322,7 +326,10 @@ impl RingMode {
                     // re-provides it and the offset resets.
                     let off = self.ring.recv_off(chunk.bid);
                     if chunk.buf_more {
-                        self.ring.recv_advance(chunk.bid, len);
+                        // SAFETY: `len` is that of the chunk that this ring
+                        // just reported, with `buf_more` set, and the next
+                        // chunk is not taken yet.
+                        unsafe { self.ring.recv_advance(chunk.bid, len) };
                     }
                     self.cur = Some(Cur {
                         bid: chunk.bid,
