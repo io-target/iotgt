@@ -3,6 +3,9 @@
 //! A constructor says what it wants as a request; the driver knows how to do
 //! it. With the feature `unstable`, `submit` takes any request.
 //!
+//! The id of a registered buffer, file or buffer group is a plain `u16`, as in
+//! the kernel's interface, and stays one.
+//!
 //! Owned-buffer ops move a `Box<[u8]>` into the reactor for the op's
 //! lifetime and hand it back on completion — safe under arbitrary future
 //! cancellation, used by the control path and tests. Raw ops carry only a
@@ -133,7 +136,8 @@ impl std::fmt::Debug for SharedFd {
 pub enum BackendFd {
     /// A plain (non-registered) file descriptor.
     Raw(RawFd),
-    /// An index into the ring's registered fixed-file table.
+    /// An index into the ring's registered fixed-file table, from
+    /// [`fixed_file_index`](crate::fixed_file_index).
     Fixed(u16),
 }
 

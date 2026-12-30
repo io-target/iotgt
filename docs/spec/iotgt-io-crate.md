@@ -35,9 +35,9 @@ iotgt/                  workspace root, and still the package `iotgt`
 | What moves | Exactly `src/uring`, whole, with `Reactor.model`. `StreamReader` and `StreamSender` stay in `iotgt`. |
 | Old path | No re-export. `iotgt::uring` no longer exists; every caller names `iotgt_io`. |
 | Paths | Today's submodules are the top level: `iotgt_io::ops`, `::request`, `::mailbox`, `::bufring`, `::probe`, and so on. No module is named `uring`. |
-| Features | `iotgt-io` has one, `test-helpers`; `iotgt`'s `test-helpers` turns it on. `verify` and `vstd` stay in `iotgt`. |
+| Features | `iotgt-io` has `test-helpers`; `iotgt`'s `test-helpers` turns it on. Since [#88](https://github.com/io-target/iotgt/issues/88) also `unstable`, which `iotgt` always turns on. `verify` and `vstd` stay in `iotgt`. |
 | compio | The dependency and its code move with the crate. The switch stays `--cfg iotgt_compio`. |
-| Versions | `iotgt-io` is 0.1.0 with `publish = true`. `iotgt` depends on it by path plus version. Both are released together with one version number. Nothing is published in this change. |
+| Versions | `iotgt-io` is 0.1.0 with `publish = true`. `iotgt` depends on it by path plus version, since #88 on exactly that version (`=0.1.0`). Both are released together with one version number. Nothing is published in this change. |
 | Users of `iotgt` | They depend on both crates, since `iotgt`'s signatures carry `iotgt_io` types. `iotgt`'s README says so. |
 
 ## Items that become public
@@ -52,6 +52,10 @@ iotgt/                  workspace root, and still the package `iotgt`
 | `register_fixed_buffer` (already `unsafe`), `fixed_buffers_free`, `fixed_file_index`, `reactor_stats`, `reset_reactor_stats`, `SharedFd::from_arc` | documented `pub` | Harmless from outside. Their `harness` gates go; they only kept dead-code warnings away. |
 
 The request struct `RecvMulti` stays private.
+
+Since #88 the second row, `recv_advance` and `recv_done` are public only with
+the feature `unstable`, and `ops::recv_multi` is `unsafe`: a ring has one
+consumer.
 
 The guard doc tests in `src/lib.rs` follow: for the two `unsafe` functions
 they now show that a call without `unsafe` does not compile; those for the
