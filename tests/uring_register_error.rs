@@ -4,8 +4,8 @@
 use std::os::unix::fs::OpenOptionsExt;
 
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET};
-use iotgt_io::bufring::BufRing;
-use iotgt_io::{BackendFile, QueueRuntime, Reactor, RegisterError, RingConfig};
+use iotgt::uring::bufring::BufRing;
+use iotgt::uring::{BackendFile, QueueRuntime, Reactor, RegisterError, RingConfig};
 
 mod rlimit;
 use rlimit::{LowLimit, memlock_binds, rlimits};

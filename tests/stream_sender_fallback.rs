@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use iotgt::engine::slotq::{SendList, SlotArray};
 use iotgt::stream::{Staged, StreamSender, ZcStats};
-use iotgt_io::ops::{self, SharedFd};
-use iotgt_io::{QueueRuntime, RingConfig};
+use iotgt::uring::ops::{self, SharedFd};
+use iotgt::uring::{QueueRuntime, RingConfig};
 
 mod rlimit;
 use rlimit::{LowLimit, memlock_binds, rlimits};

@@ -32,8 +32,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
       # Every feature combination builds without warnings (an import only
       # one feature uses must be gated with it).
       - name: feature combinations with rdma
@@ -46,7 +46,7 @@ jobs:
       - name: docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-default-features --features control,harness --no-deps
+        run: cargo doc --no-default-features --features control,harness --no-deps
 
   # (b) The declared MSRV builds everything.
   msrv:
@@ -62,7 +62,7 @@ jobs:
         with:
           toolchain: "1.88"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-targets
+      - run: cargo check --all-targets
       - run: cargo check --no-default-features --features verify
 
   # (c) The library without its `rdma` feature: no rdma-core headers or
@@ -85,9 +85,7 @@ jobs:
           cargo check --no-default-features --features harness
           cargo check --no-default-features --features test-helpers
           cargo check --no-default-features --features verify
-          cargo check -p iotgt-io
-          cargo check -p iotgt-io --features test-helpers
-      - run: cargo test --workspace --no-default-features --features control,harness
+      - run: cargo test --no-default-features --features control,harness
       # The tree goes into a variable first: a failing `cargo tree` then
       # fails the step, where `! cargo tree | grep` would pass on empty
       # output.
@@ -99,9 +97,8 @@ jobs:
             exit 1
           fi
 
-  # (c2) Both crates on the other driver of `iotgt-io`, compio. It needs a
-  # newer Rust than the MSRV, and no particular kernel; the image is that of
-  # `test`.
+  # (c2) `uring` on its other driver, compio. It needs a newer Rust than the
+  # MSRV, and no particular kernel; the image is that of `test`.
   compio:
     name: iotgt on compio
     runs-on: ubuntu-26.04
@@ -113,7 +110,7 @@ jobs:
         env:
           RUSTFLAGS: --cfg iotgt_compio -D warnings
           RUSTDOCFLAGS: --cfg iotgt_compio
-        run: cargo test --workspace --no-default-features --features control,harness
+        run: cargo test --no-default-features --features control,harness
 
   # (d) The full suite, RDMA included.
   test:
@@ -161,7 +158,7 @@ jobs:
           fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
+      - run: cargo test
 
   # (e) The TLA+ models beside the code, and that each property can fail.
   models:
@@ -173,9 +170,9 @@ jobs:
       - run: java -version
       - run: testing/tlc.sh
 
-  # (f) The crates stay publishable: packaging plus the verification build
-  # of the packaged `iotgt-io`. `iotgt` is only listed until `iotgt-io` is on
-  # crates.io. A dry run only; nothing is uploaded.
+  # (f) The crate stays publishable: packaging plus the verification build
+  # of the packaged crate (default features, so rdma-core is needed). A
+  # dry run only; nothing is uploaded.
   publish-dry-run:
     name: cargo publish --dry-run
     runs-on: ubuntu-latest
@@ -187,8 +184,7 @@ jobs:
           sudo apt-get install -y libibverbs-dev librdmacm-dev libclang-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo publish --dry-run -p iotgt-io
-      - run: cargo package --list -p iotgt
+      - run: cargo publish --dry-run
 
   # (g) The Verus proofs and the trust gate. scripts/verus.env names the
   # release. The first run has default features off and no rdma-core; the

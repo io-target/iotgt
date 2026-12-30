@@ -11,7 +11,7 @@ use iotgt::engine::pool::{BufPool, PAGE};
 use iotgt::engine::queue::QueueCore;
 use iotgt::engine::slotq::{SendList, SlotState, Violation};
 use iotgt::queue::{Queue, QueueConfig, TEARDOWN_BUDGET, Teardown, Unwedge};
-use iotgt_io::{QueueRuntime, Reactor, RegisterError, RingConfig, ops};
+use iotgt::uring::{QueueRuntime, Reactor, RegisterError, RingConfig, ops};
 
 /// Toy command: an id to echo back after `delay_ms`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

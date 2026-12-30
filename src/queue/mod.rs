@@ -37,7 +37,7 @@
 //!      panicked inside `exec` stays counted as executing, so it leaks
 //!      the queue too. The arena
 //!      registration is leaked with
-//!      [`FixedBuffer::leak`](iotgt_io::FixedBuffer::leak), which keeps
+//!      [`FixedBuffer::leak`](crate::uring::FixedBuffer::leak), which keeps
 //!      the kernel slot pinned but releases the reactor reference, so the
 //!      ring still closes when its thread exits.
 //!
@@ -74,7 +74,7 @@ use std::time::Duration;
 
 use crate::engine::queue::QueueCore;
 use crate::engine::slotq::SendList;
-use iotgt_io::RegisterError;
+use crate::uring::RegisterError;
 use tokio::task::JoinHandle;
 
 mod arena;

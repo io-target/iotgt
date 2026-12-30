@@ -8,7 +8,7 @@ use iotgt::backend::FileBackend;
 use iotgt::engine::backend::{Backend, BackendError, LbaRange};
 use iotgt::engine::buf::AlignedBuf;
 use iotgt::engine::pool::Seg;
-use iotgt_io::{QueueRuntime, RingConfig};
+use iotgt::uring::{QueueRuntime, RingConfig};
 
 fn scratch_file(name: &str, size: u64) -> std::path::PathBuf {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));

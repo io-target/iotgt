@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::engine::pool::BufPool;
-use iotgt_io::{FixedBuffer, RegisterError};
+use crate::uring::{FixedBuffer, RegisterError};
 
 /// The data-buffer pool arena registered as one io_uring fixed buffer, so
 /// disk IO from pooled slots can use `READV_FIXED`/`WRITEV_FIXED` (and the
@@ -32,7 +32,7 @@ impl ArenaRegistration {
         // unregistered before the `Rc` can free the arena; on `leak` the
         // `Rc` is forgotten, so a leaked registration's arena is never
         // freed.
-        let fixed = unsafe { iotgt_io::register_fixed_buffer(ptr, len) }?;
+        let fixed = unsafe { crate::uring::register_fixed_buffer(ptr, len) }?;
         pool.set_buf_index(fixed.index());
         Ok(ArenaRegistration {
             fixed,

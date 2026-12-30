@@ -45,7 +45,7 @@ use sideway::ibverbs::device_context::DeviceContext;
 use sideway::ibverbs::queue_pair::{QueuePair, QueuePairState};
 
 use crate::rdma::cq::{err_hup, pollin};
-use iotgt_io::ops::SharedFd;
+use crate::uring::ops::SharedFd;
 
 /// Owns the raw event channel; destroyed after every [`Identifier`] created on it
 /// (each holds an `Arc` of this).
@@ -172,7 +172,7 @@ impl CmChannel {
                 return Err(err);
             }
             let fd = SharedFd::from_arc(Arc::clone(&self.poll_fd));
-            let revents = iotgt_io::ops::poll_add(&fd, pollin())?.await?;
+            let revents = crate::uring::ops::poll_add(&fd, pollin())?.await?;
             // POLL_ADD always reports POLLERR/POLLHUP; if the channel fd is
             // in error/hangup with no readable event, fail rather than
             // respin (librdmacm normally surfaces problems as events, but

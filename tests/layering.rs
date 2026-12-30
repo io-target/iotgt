@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 const SIBLINGS: &[&str] = &[
-    "engine", "cpus", "stream", "queue", "backend", "control", "harness", "rdma",
+    "engine", "uring", "cpus", "stream", "queue", "backend", "control", "harness", "rdma",
 ];
 
 /// The path roots that reach a sibling module from anywhere in a module:
@@ -58,10 +58,11 @@ fn mod_rs_super_hits(module: &str, ok: &[&str], lines: &[String]) -> Vec<(usize,
 
 fn allowed(module: &str) -> &'static [&'static str] {
     match module {
-        "engine" | "cpus" => &[],
-        "stream" | "queue" | "backend" | "rdma" => &["engine"],
+        "engine" | "uring" | "cpus" => &[],
+        "stream" | "queue" | "backend" => &["engine", "uring"],
         "control" => &["engine", "backend", "cpus"],
-        "harness" => &["engine", "cpus", "control"],
+        "harness" => &["engine", "uring", "cpus", "control"],
+        "rdma" => &["engine", "uring"],
         other => panic!("unclassified module {other}: add it to tests/layering.rs"),
     }
 }
@@ -197,7 +198,7 @@ fn code_lines(dir: &Path) -> Vec<(String, usize, String)> {
     out
 }
 
-/// The crate's dependencies as code names them (`iotgt-io` → `iotgt_io`):
+/// The crate's dependencies as code names them (`io-uring` → `io_uring`):
 /// the keys of `[dependencies]`, `[dev-dependencies]` and
 /// `[build-dependencies]` in `Cargo.toml` (or their `[<table>.<name>]`
 /// form), those of a `[target.'cfg(…)'.<table>]` included, minus the self dev-dependency. Read at test time, so a dependency
@@ -240,8 +241,8 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// What follows each whole-word occurrence of `word` in `code`: `crate::queue`
-/// occurs in `crate::queue::slots` but not in `crate::queue_x`, `tokio` in
+/// What follows each whole-word occurrence of `word` in `code`: `crate::uring`
+/// occurs in `crate::uring::ops` but not in `crate::uring_x`, `tokio` in
 /// `tokio::spawn` but not in `my_tokio::spawn`.
 fn after_word<'a>(code: &'a str, word: &str) -> Vec<&'a str> {
     code.match_indices(word)
@@ -301,18 +302,18 @@ fn modules_respect_the_dependency_dag() {
 fn mod_rs_single_super_is_scanned() {
     let lines = |text: &str| code_of(text);
     let hits = |text: &str| mod_rs_super_hits("engine", allowed("engine"), &lines(text));
-    assert_eq!(hits("use super::queue::slots;"), [(1, "queue")]);
+    assert_eq!(hits("use super::uring::ops;"), [(1, "uring")]);
     assert_eq!(hits("use super::{\n    cpus,\n    Foo,\n};"), [(2, "cpus")]);
-    assert_eq!(hits("use super::{queue::slots, Foo};"), [(1, "queue")]);
-    assert!(hits("use super::{Foo, queue_like};\nlet queue = super::queuex;").is_empty());
+    assert_eq!(hits("use super::{uring::ops, Foo};"), [(1, "uring")]);
+    assert!(hits("use super::{Foo, uring_like};\nlet uring = super::uringx;").is_empty());
     // An allowed sibling, and the two-level form ROOTS already reports.
     let stream = mod_rs_super_hits(
         "stream",
         allowed("stream"),
-        &lines("use super::engine::pool;"),
+        &lines("use super::uring::ops;"),
     );
     assert!(stream.is_empty());
-    assert!(hits("use super::super::queue::slots;").is_empty());
+    assert!(hits("use super::super::uring::ops;").is_empty());
 }
 
 /// The one external crate `engine` may name: the library of Verus, for the
@@ -343,29 +344,10 @@ fn engine_has_no_external_dependencies() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// The modules that may use the reactor, the crate `iotgt_io`.
-const MAY_USE_IO: &[&str] = &["stream", "queue", "backend", "rdma", "harness"];
-
+/// Only `uring` knows that it has two drivers.
 #[test]
-fn only_the_io_modules_use_iotgt_io() {
-    let mut bad = Vec::new();
-    for module in modules() {
-        if MAY_USE_IO.contains(&module.as_str()) {
-            continue;
-        }
-        for (path, n, code) in code_lines(&src().join(&module)) {
-            if !after_word(&code, "iotgt_io").is_empty() {
-                bad.push(format!("{path}:{n}: `{module}` must not use `iotgt_io`"));
-            }
-        }
-    }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
-/// Only the crate `iotgt_io` knows that it has two drivers.
-#[test]
-fn no_module_names_a_driver() {
-    for module in &modules() {
+fn no_sibling_names_a_driver() {
+    for module in modules().iter().filter(|m| *m != "uring") {
         for (path, n, code) in code_lines(&src().join(module)) {
             for name in ["io_uring", "iotgt_compio", "compio_driver", "compio_buf"] {
                 assert!(
@@ -379,18 +361,18 @@ fn no_module_names_a_driver() {
 
 #[test]
 fn scan_reads_code_not_prose() {
-    let text = "use crate::engine; // crate::stream\n\
+    let text = "use crate::uring; // crate::stream\n\
                 /// crate::queue\n\
                 let s = \"crate::cpus \\\" crate::backend\"; f::<'a>('\"', crate::harness);\n\
                 /* crate::control */ x";
     let lines = code_of(text);
     assert_eq!(lines.len(), 4, "{lines:?}");
-    assert_eq!(lines[0].trim_end(), "use crate::engine;");
+    assert_eq!(lines[0].trim_end(), "use crate::uring;");
     assert_eq!(lines[1], "");
     assert_eq!(lines[2], "let s = \"\"; f::<'a>(' ', crate::harness);");
     assert_eq!(lines[3].trim(), "x");
     let deps = dependencies();
-    assert!(deps.iter().any(|d| d == "iotgt_io"), "{deps:?}");
-    assert!(deps.iter().any(|d| d == "tokio"), "{deps:?}");
+    assert!(deps.iter().any(|d| d == "io_uring"), "{deps:?}");
+    assert!(deps.iter().any(|d| d == "compio_driver"), "{deps:?}");
     assert!(!deps.iter().any(|d| d == "iotgt"), "{deps:?}");
 }

@@ -5,8 +5,8 @@ use std::io::Write as _;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
-use iotgt_io::ops::BackendFd;
-use iotgt_io::{QueueRuntime, RingConfig, ops};
+use iotgt::uring::ops::BackendFd;
+use iotgt::uring::{QueueRuntime, RingConfig, ops};
 
 #[allow(dead_code)] // not every test file needs all of it
 mod rlimit;

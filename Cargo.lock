@@ -403,32 +403,22 @@ dependencies = [
 name = "iotgt"
 version = "0.1.0"
 dependencies = [
+ "compio-buf",
+ "compio-driver",
  "core_affinity",
+ "io-uring",
  "iotgt",
- "iotgt-io",
  "libc",
  "os_socketaddr",
  "rdma-mummy-sys",
  "serde",
  "serde_json",
  "sideway",
+ "slab",
  "tempfile",
  "tokio",
  "tracing",
  "vstd",
-]
-
-[[package]]
-name = "iotgt-io"
-version = "0.1.0"
-dependencies = [
- "compio-buf",
- "compio-driver",
- "io-uring",
- "libc",
- "slab",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
