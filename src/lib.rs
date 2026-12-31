@@ -162,6 +162,16 @@ pub mod uring;
 /// fn f(p: &dyn iotgt::engine::pool::RingProvider) { p.release(0); }
 /// ```
 ///
+/// Building a ring reader is `unsafe`: with a second reader on its ring,
+/// the kernel overwrites bytes that safe code still reads.
+///
+/// ```compile_fail,E0133
+/// use std::rc::Rc;
+/// use iotgt::stream::StreamReader;
+/// use iotgt::uring::{bufring::BufRing, ops::SharedFd};
+/// fn f(fd: SharedFd, ring: Rc<BufRing>) { StreamReader::new_ring(fd, ring); }
+/// ```
+///
 /// A socket op takes a `SharedFd`, not a raw fd number: its slab entry
 /// keeps a clone, so the fd stays open until the op's terminal CQE.
 ///
