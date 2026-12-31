@@ -65,9 +65,9 @@ struct Cur {
 /// Provided-buffer-ring backing: a multishot recv plus the chunk in hand.
 ///
 /// The per-buffer running offset under the incremental ring lives on the
-/// [`BufRing`], not here. The ring belongs to this one connection (its own
-/// `bgid`), so it is the ring's only consumer and the offset it tracks can
-/// never desync.
+/// [`BufRing`], not here. The caller of [`StreamReader::new_ring`] promised
+/// that this is the ring's only consumer, so the offset it tracks can never
+/// desync.
 struct RingMode {
     ring: Rc<BufRing>,
     /// Armed multishot recv; `None` between (re-)arms.
@@ -123,7 +123,15 @@ impl StreamReader {
     }
 
     /// Ring-backed reader drawing from the connection's own [`BufRing`].
-    pub fn new_ring(fd: SharedFd, ring: Rc<BufRing>) -> StreamReader {
+    ///
+    /// # Safety
+    ///
+    /// This must be the only reader that `ring` ever has. A second one hands
+    /// buffers back to the kernel, which then overwrites bytes of a
+    /// [`fill`](Self::fill) window that safe code still reads. A later one is
+    /// no better: the first can leave a recv in flight, and chunks that it
+    /// never counted.
+    pub unsafe fn new_ring(fd: SharedFd, ring: Rc<BufRing>) -> StreamReader {
         StreamReader {
             fd,
             mode: Mode::Ring(RingMode {
@@ -418,7 +426,8 @@ mod tests {
             // 256 KiB ring → two 128 KiB buffers.
             let ring: Rc<BufRing> = BufRing::new(9, 256 * 1024).unwrap();
 
-            let mut reader = StreamReader::new_ring(SharedFd::new(a), ring.clone());
+            // SAFETY: the only reader of `ring`.
+            let mut reader = unsafe { StreamReader::new_ring(SharedFd::new(a), ring.clone()) };
 
             // First fill so we learn which buffer the kernel handed out, and
             // borrow it (a zero-copy write holding it open).
@@ -557,7 +566,8 @@ mod tests {
             });
             let out = rt.block_on(async move {
                 let ring: Rc<BufRing> = BufRing::new(11, 256 * 1024).unwrap();
-                let mut reader = StreamReader::new_ring(SharedFd::new(a), ring);
+                // SAFETY: the only reader of `ring`.
+                let mut reader = unsafe { StreamReader::new_ring(SharedFd::new(a), ring) };
                 let mut got = Vec::with_capacity(N);
                 while got.len() < N {
                     let win = reader.fill().await.unwrap();

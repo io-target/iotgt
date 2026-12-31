@@ -94,7 +94,7 @@ enum Mode { Classic(ClassicMode), Ring(RingMode) }
 
 | | Classic | Ring |
 |---|---|---|
-| Constructor | `StreamReader::new(fd, cap)` | `StreamReader::new_ring(fd, ring)` |
+| Constructor | `StreamReader::new(fd, cap)` | `StreamReader::new_ring(fd, ring)`, `unsafe` (4.1) |
 | Buffer | One scratch `Box<[u8]>` of `cap` bytes | The connection's own `BufRing` (2 sub-buffers) |
 | Recv op | One `ops::recv` per refill | One multishot `ops::recv_multi`, re-armed when it ends |
 | Large-tail direct path | `read_direct_vectored` | Not allowed |
@@ -195,7 +195,11 @@ The reader keeps no op across calls, so it has no `Drop` tripwire
 `BufRing::for_connection(ring_bytes)` builds a provided-buffer ring for
 **one** connection. A shared ring is unsafe: a recv CQE gives only
 `(bid, len)`, and the running per-buffer offset is tracked in
-userspace, so two readers would mix their bytes.
+userspace, so two readers would mix their bytes. One reader could also
+hand back a buffer that the other still reads, and the kernel would
+overwrite it. The type system does not rule this out, so
+`StreamReader::new_ring` is `unsafe`: the caller promises that the ring
+never has another reader, also not after this one is dropped.
 
 | Property | Value |
 |---|---|
@@ -267,7 +271,7 @@ depend on `iotgt::uring`.
 must give up a borrow the caller holds, because an extra release hands
 the buffer back to the kernel while a write still reads it.
 `SlotData::ring` takes the borrow over, and its drop makes the one
-release, so a transport writes `unsafe` only inside its
+release, so to release, a transport writes `unsafe` only inside its
 `RingProvider::release`, where it forwards to `BufRing::release`.
 
 ## 5. Invariants
@@ -300,5 +304,5 @@ release, so a transport writes `unsafe` only inside its
 | Slot knowledge | generic `C`/`W`; calls `release_tag` | none |
 | Uses | `iotgt::engine` + `iotgt::uring` | `iotgt::uring` only |
 | Hard part | ZC notif lifetime, double buffer, anti-deadlock | raw-pointer `MSG_WAITALL` recv; ring offsets and `ENOBUFS` park |
-| State held across awaits | ZC notifs -> `Drop` tripwire | none -> no tripwire |
+| State held across awaits | ZC notifs -> `Drop` tripwire | ring mode: the armed recv, safe to drop -> no tripwire |
 | Digest | computed while staging, over slot segments | computed by the transport |
